@@ -3,7 +3,7 @@ namespace PortBridge;
 internal static class Program
 {
     internal const int RestoreWindowMessage = 0x8001;
-    internal const string WindowTitle = "PortBridge · 服务转发器";
+    internal const string WindowTitle = "PortBridge";
 
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
@@ -28,6 +28,14 @@ internal static class Program
             return;
         }
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(startInTray: startupLaunch));
+        try
+        {
+            using var form = new MainForm(startInTray: startupLaunch);
+            Application.Run(form);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "PortBridge 无法启动", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 }

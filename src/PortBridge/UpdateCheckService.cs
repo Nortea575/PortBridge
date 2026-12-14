@@ -34,12 +34,14 @@ public sealed class UpdateCheckService : IDisposable
         this.releasesApi = releasesApi ?? new Uri(ReleasesApi);
         this.requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(8);
         if (!this.client.DefaultRequestHeaders.UserAgent.Any())
-            this.client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("PortBridge", "0.3.0"));
+            this.client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("PortBridge",
+                DisplayVersion(typeof(UpdateCheckService).Assembly.GetName().Version!)));
         if (!this.client.DefaultRequestHeaders.Accept.Any(x => x.MediaType == "application/vnd.github+json"))
             this.client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
     }
 
-    public async Task<UpdateCheckResult> CheckAsync(Version currentVersion, CancellationToken cancellationToken = default)
+    public async Task<UpdateCheckResult> CheckAsync(Version currentVersion, CancellationToken cancellationToken = default,
+        bool isPrerelease = false)
     {
         using var timeout = new CancellationTokenSource(requestTimeout);
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
@@ -57,9 +59,11 @@ public sealed class UpdateCheckService : IDisposable
             if (latest == null)
                 return Failure("暂未找到可用的稳定版发布，请稍后重试。");
 
-            return latest.Version > Normalize(currentVersion)
+            var installed = Normalize(currentVersion);
+            return latest.Version > installed || (isPrerelease && latest.Version == installed)
                 ? new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, $"发现新版本 {DisplayVersion(latest.Version)}。", latest)
-                : new UpdateCheckResult(UpdateCheckStatus.UpToDate, "当前已是最新稳定版。", latest);
+                : new UpdateCheckResult(UpdateCheckStatus.UpToDate,
+                    isPrerelease ? "暂无比当前候选版更新的稳定版。" : "当前已是最新稳定版。", latest);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

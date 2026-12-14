@@ -5,6 +5,11 @@ dist/
 *.user
 *.suo
 settings.json
+settings.v2.json
+settings.v2.json.tmp
 *.key
 *.pem
 test-results/
+ui/node_modules/
+ui/.vite/
+*.tsbuildinfo

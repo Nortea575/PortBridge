@@ -1,5 +1,6 @@
 param(
     [string]$IsccPath,
+    [switch]$Candidate,
     [switch]$PreserveStaging
 )
 $ErrorActionPreference = 'Stop'
@@ -18,24 +19,43 @@ if ($version -notmatch '^\d+\.\d+\.\d+$' -or $version -ne $projectVersion) {
     throw 'release-version.txt 必须与 PortBridge.csproj 的版本一致。'
 }
 
+$displayVersion = if ($Candidate) { "$version-Candidate" } else { $version }
+$productVersion = $displayVersion.ToLowerInvariant()
+
 if (!(Test-Path -LiteralPath $setupScript)) { throw "未找到安装脚本：$setupScript" }
+
+Push-Location (Join-Path $repoRoot 'ui')
+try {
+    if ([version](node -p 'process.versions.node') -lt [version]'22.12.0') { throw '前端构建需要 Node.js 22.12 或更高版本。' }
+    npm.cmd ci --prefer-offline --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw '前端依赖还原失败。' }
+    npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { throw '前端构建失败。' }
+}
+finally { Pop-Location }
 
 # Keep all staging operations inside the repository's fixed dist directory.
 $distPrefix = $distDir.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 if (!$stageDir.StartsWith($distPrefix, [StringComparison]::OrdinalIgnoreCase)) {
     throw "拒绝访问仓库 dist 目录之外的暂存路径：$stageDir"
 }
-if (!$PreserveStaging -and (Test-Path -LiteralPath $stageDir)) {
+if (Test-Path -LiteralPath $stageDir) {
     Remove-Item -LiteralPath $stageDir -Recurse -Force
 }
 try {
     New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
 
-    dotnet publish $projectPath -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $publishDir
+    dotnet publish $projectPath -c Release -r win-x64 --self-contained true "-p:Version=$productVersion" -p:IncludeSourceRevisionInInformationalVersion=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReferencesDocumentationFiles=false -p:DebugType=None -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw 'PortBridge Windows x64 发布失败。' }
 
     $appExe = Join-Path $publishDir 'PortBridge.exe'
     if (!(Test-Path -LiteralPath $appExe)) { throw '发布输出中未找到 PortBridge.exe。' }
+    if ((Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion -ne $productVersion) {
+        throw '发布程序版本不匹配。'
+    }
+    foreach ($asset in 'ui\index.html','ui\licenses\web-dependencies.md','ui\fonts\inter-OFL.txt','ui\fonts\space-grotesk-OFL.txt') {
+        if (!(Test-Path -LiteralPath (Join-Path $publishDir $asset))) { throw "未找到界面资源或许可证 $asset" }
+    }
     Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $publishDir
     Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD-PARTY-NOTICES.md') -Destination $publishDir
 
@@ -43,8 +63,7 @@ try {
     New-Item -ItemType Directory -Path $licenseOutput -Force | Out-Null
     Get-ChildItem -LiteralPath (Join-Path $repoRoot 'licenses') -File | Copy-Item -Destination $licenseOutput
 
-# Copy license texts shipped in the resolved NuGet packages without including
-# README files, examples, tests, or package metadata in the installed program.
+    # Include license texts from the exact NuGet packages used for this build.
     $assetsPath = Join-Path $projectDir 'obj\project.assets.json'
     if (!(Test-Path -LiteralPath $assetsPath)) { throw '发布后未找到 NuGet 项目依赖清单。' }
     $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
@@ -59,9 +78,6 @@ try {
                 $packageLicenseDir = Join-Path $licenseOutput $packageName
                 New-Item -ItemType Directory -Path $packageLicenseDir -Force | Out-Null
                 $packageFiles | Copy-Item -Destination $packageLicenseDir
-                if ($library.Name -like 'SSH.NET/*') {
-                    Copy-Item -LiteralPath (Join-Path $repoRoot 'licenses\SSH.NET-LICENSE') -Destination $packageLicenseDir -Force
-                }
             }
             break
         }
@@ -86,11 +102,10 @@ try {
         throw "安装包固定使用 Inno Setup 7.1.1；当前编译器报告版本：$compilerVersion"
     }
 
-    $versionDefine = "--define=AppVersion=$version"
-    $outputName = "PortBridge-$version-Setup-x64"
+    $outputName = "PortBridge-$displayVersion-Setup-x64"
     Push-Location $repoRoot
     try {
-        & $compiler $versionDefine "--output-dir=$distDir" "--output-filename=$outputName" $setupScript
+        & $compiler "--define=AppVersion=$displayVersion" "--define=NumericVersion=$version" "--output-dir=$distDir" "--output-filename=$outputName" $setupScript
         if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 安装包编译失败。' }
     }
     finally {

@@ -1,5 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "1.1.0"
+#endif
+#ifndef NumericVersion
+  #define NumericVersion AppVersion
 #endif
 
 [Setup]
@@ -11,9 +14,9 @@ AppPublisher=Nortea575
 AppPublisherURL=https://github.com/Nortea575/PortBridge
 AppSupportURL=https://github.com/Nortea575/PortBridge/issues
 AppUpdatesURL=https://github.com/Nortea575/PortBridge/releases/latest
-VersionInfoVersion={#AppVersion}.0
-VersionInfoProductVersion={#AppVersion}.0
-VersionInfoTextVersion={#AppVersion}.0
+VersionInfoVersion={#NumericVersion}.0
+VersionInfoProductVersion={#NumericVersion}.0
+VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\PortBridge
 UsePreviousAppDir=yes
@@ -42,8 +45,8 @@ SourceDir=..
 Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Messages]
-SetupAppRunningError=安装程序检测到 %1 仍在运行。请先在系统托盘中右键 PortBridge 图标并选择“退出”，停止转发后再点击“确定”重试，或点击“取消”退出安装。
-UninstallAppRunningError=卸载程序检测到 %1 仍在运行。请先在系统托盘中右键 PortBridge 图标并选择“退出”，停止转发后再点击“确定”重试，或点击“取消”退出卸载。
+SetupAppRunningError=安装程序检测到 %1 仍在运行。请保存终端工作、完成文件传输，然后从系统托盘退出 PortBridge，再点击“确定”重试。
+UninstallAppRunningError=卸载程序检测到 %1 仍在运行。请保存终端工作、完成文件传输，然后从系统托盘退出 PortBridge，再点击“确定”重试。
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
@@ -51,6 +54,7 @@ Name: "startup"; Description: "登录 Windows 时启动 PortBridge"; GroupDescri
 
 [Files]
 Source: "dist\setup-staging\win-x64\PortBridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\setup-staging\win-x64\ui\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs
 Source: "dist\setup-staging\win-x64\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\setup-staging\win-x64\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\setup-staging\win-x64\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -66,9 +70,30 @@ Filename: "{app}\PortBridge.exe"; Description: "启动 PortBridge"; Flags: posti
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunValueName = 'PortBridge';
+  WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 
 var
   StartupTaskInitialized: Boolean;
+
+function HasWebViewRuntime(Root: HKEY): Boolean;
+var
+  Value: String;
+  Version: Int64;
+begin
+  Result := RegQueryStringValue(Root, WebViewKey, 'pv', Value) and
+            StrToVersion(Value, Version) and (Version > 0);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := HasWebViewRuntime(HKCU) or HasWebViewRuntime(HKLM32);
+  if not Result then
+    SuppressibleMsgBox(
+      'PortBridge 需要 Microsoft Edge WebView2 Runtime。请安装后重新运行本安装程序。' + #13#10#13#10 +
+      '离线安装时，请在联网设备上从以下页面下载 Evergreen Standalone Installer (x64)，复制到本机后运行。' + #13#10 +
+      'https://developer.microsoft.com/microsoft-edge/webview2/#download',
+      mbCriticalError, MB_OK, IDOK);
+end;
 
 function HasExplicitTaskSelection: Boolean;
 var

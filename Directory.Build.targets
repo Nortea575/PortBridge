@@ -1,0 +1,8 @@
+<Project>
+  <!-- The WebView2 NuGet targets add both desktop controls. PortBridge only ships WinForms. -->
+  <Target Name="SelectWebView2WinForms" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>

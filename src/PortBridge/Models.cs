@@ -1,10 +1,12 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PortBridge;
 
 public sealed class PortRule
 {
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public bool Enabled { get; set; } = true;
     public string Name { get; set; } = "WebUI";
     public int LocalPort { get; set; } = 18080;
@@ -46,6 +48,8 @@ public sealed class PortRule
 public sealed class ServerProfile
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Kind { get; set; } = "ssh";
+    public string DefaultPage { get; set; } = "auto";
     public string Name { get; set; } = "新服务器";
     public string Host { get; set; } = "";
     public int Port { get; set; } = 22;
@@ -55,34 +59,47 @@ public sealed class ServerProfile
     public BindingList<PortRule> Rules { get; set; } = new();
     public override string ToString() => Name;
 
-    public void ValidateConnection()
+    internal void ValidateSettings()
+    {
+        if (Port is < 1 or > 65535) throw new InvalidOperationException("端口范围为 1–65535。");
+        if (Kind is not ("ssh" or "ftp" or "ftps")) throw new InvalidOperationException("请选择连接协议。");
+        if (DefaultPage is not ("auto" or "terminal" or "files" or "forward") ||
+            Kind != "ssh" && DefaultPage is not ("auto" or "files"))
+            throw new InvalidOperationException("默认页与连接协议不匹配。");
+        if (Auth is not ("password" or "key")) throw new InvalidOperationException("未知的认证方式。");
+        if (Kind != "ssh" && Auth == "key") throw new InvalidOperationException("FTP 和显式 FTPS 请使用密码认证。");
+    }
+
+    public void ValidateConnection(bool requireKey = true)
     {
         if (string.IsNullOrWhiteSpace(Name) || string.IsNullOrWhiteSpace(Host) || string.IsNullOrWhiteSpace(User))
-            throw new InvalidOperationException("请填写配置名称、SSH 主机和用户名。");
-        CheckPort(Port);
-        if (Auth is not ("password" or "key")) throw new InvalidOperationException("未知的认证方式。");
-        if (Auth == "key" && !File.Exists(KeyPath)) throw new InvalidOperationException("请选择存在的私钥文件。");
+            throw new InvalidOperationException("请填写服务器名称、主机和用户名。");
+        ValidateSettings();
+        if (requireKey && Auth == "key" && !File.Exists(KeyPath)) throw new InvalidOperationException("请重新选择存在的私钥文件。");
     }
 
     public void Validate()
     {
         ValidateConnection();
-        var enabled = Rules.Where(r => r.Enabled).ToList();
-        if (enabled.Count == 0) throw new InvalidOperationException("请至少启用一条转发规则。");
-        if (enabled.Select(r => r.LocalPort).Distinct().Count() != enabled.Count)
-            throw new InvalidOperationException("已启用规则的本地端口不能重复。");
-        foreach (var r in enabled) r.Validate();
+        ValidateForwards(Rules.Where(rule => rule.Enabled));
     }
 
-    private static void CheckPort(int port)
+    internal static void ValidateForwards(IEnumerable<PortRule> rules)
     {
-        if (port is < 1 or > 65535) throw new InvalidOperationException("端口范围为 1–65535。");
+        var ports = new HashSet<int>();
+        foreach (var rule in rules)
+        {
+            rule.Validate();
+            if (!ports.Add(rule.LocalPort)) throw new InvalidOperationException($"重复的本地端口 {rule.LocalPort}。");
+        }
     }
 }
 
 public sealed class AppConfig
 {
+    [JsonRequired]
     public List<ServerProfile> Profiles { get; set; } = new();
+    public string Theme { get; set; } = "system";
     public string SelectedId { get; set; } = "";
     public Dictionary<string, string> TrustedHosts { get; set; } = new();
     public bool StartWithWindows { get; set; }
@@ -93,19 +110,71 @@ public sealed class ConfigStore
 {
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     public string DirectoryPath { get; }
-    public string FilePath => System.IO.Path.Combine(DirectoryPath, "settings.json");
+    public string FilePath => Path.Combine(DirectoryPath, "settings.v2.json");
+    public string LegacyFilePath => Path.Combine(DirectoryPath, "settings.json");
     public ConfigStore(string? directory = null) => DirectoryPath = directory ?? System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PortBridge");
 
-    public AppConfig Load() => File.Exists(FilePath)
-        ? JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(FilePath), Json) ?? throw new InvalidDataException("配置文件为空。")
-        : new AppConfig();
+    public AppConfig Load()
+    {
+        if (File.Exists(FilePath)) return Read(FilePath);
+        if (!File.Exists(LegacyFilePath)) return new AppConfig();
 
-    public void Save(AppConfig config)
+        var config = Read(LegacyFilePath);
+        // Older versions could persist an untouched placeholder alongside saved servers.
+        config.Profiles.RemoveAll(p => p is
+        {
+            Name: "新服务器", Kind: "ssh", Host: "", Port: 22, User: "",
+            Auth: "password", KeyPath: "", Rules.Count: 0
+        });
+        if (!config.Profiles.Any(p => p.Id == config.SelectedId))
+            config.SelectedId = config.Profiles.FirstOrDefault()?.Id ?? "";
+        config.Theme = "dark";
+        Save(config, verifyMigration: true);
+        return config;
+    }
+
+    private static AppConfig Read(string path)
+    {
+        try
+        {
+            var config = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path), Json);
+            if (config?.Profiles == null || config.TrustedHosts == null || config.Theme is not ("system" or "light" or "dark"))
+                throw new JsonException("配置结构或外观设置无效。");
+            var ids = new HashSet<string>();
+            foreach (var profile in config.Profiles)
+            {
+                if (profile == null || string.IsNullOrWhiteSpace(profile.Id) || !ids.Add(profile.Id) || profile.Rules == null ||
+                    profile.Name == null || profile.Host == null || profile.User == null)
+                    throw new JsonException("服务器档案或标识无效。");
+                profile.ValidateSettings();
+                var rules = new HashSet<string>();
+                foreach (var rule in profile.Rules)
+                {
+                    if (rule == null || string.IsNullOrWhiteSpace(rule.Id) || !rules.Add(rule.Id))
+                        throw new JsonException("端口映射或标识无效。");
+                }
+            }
+            return config;
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            throw new JsonException($"无法读取配置 {path}。{e.Message}", e);
+        }
+    }
+
+    public void Save(AppConfig config) => Save(config, verifyMigration: false);
+
+    private void Save(AppConfig config, bool verifyMigration)
     {
         Directory.CreateDirectory(DirectoryPath);
         var temp = FilePath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(config, Json));
-        File.Move(temp, FilePath, true);
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(config, Json));
+            if (verifyMigration) _ = Read(temp);
+            File.Move(temp, FilePath, overwrite: !verifyMigration);
+        }
+        finally { File.Delete(temp); }
     }
 }

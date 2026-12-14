@@ -1,774 +1,312 @@
-using System.Diagnostics;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 
 namespace PortBridge;
 
-public sealed partial class MainForm : Form
+internal sealed partial class MainForm : Form
 {
+    internal const string UiUrl = "https://portbridge.local/index.html";
+    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
+    private static readonly Version Version = typeof(MainForm).Assembly.GetName().Version!;
+    private static readonly string BuildName = typeof(MainForm).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
     private readonly ConfigStore store;
-    private AppConfig config = new();
-    private readonly Panel contentHost = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
-    private readonly Panel homeView = new() { Dock = DockStyle.Fill, Visible = true, Margin = Padding.Empty };
-    private readonly Panel settingsView = new() { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
-    private readonly Panel serverEditorHost = new() { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
-    private readonly Panel ruleEditorHost = new() { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
-    private ServerListView? serverListView;
-    private WorkspaceView? workspaceView;
-    private ServerEditorView? serverEditorView;
-    private RuleEditorView? ruleEditorView;
-    private readonly ToggleSwitch autoStartToggle = new();
-    private readonly ToggleSwitch autoUpdateToggle = new();
-    private readonly Label startupMessage = new() { AutoSize = true };
-    private readonly Label updateStatus = new() { AutoSize = true };
-    private readonly ModernButton checkUpdatesButton = new() { Text = "检查更新", Size = new Size(112, 38) };
-    private readonly ModernButton openUpdateButton = new() { Text = "查看新版", Size = new Size(112, 38), Visible = false };
-    private readonly IStartupManager startupManager;
-    private readonly UpdateCheckService updateService;
-    private readonly bool ownsUpdateService;
-    private readonly bool startInTray, allowStartupUpdateCheck;
-    private readonly Icon appIcon;
+    private readonly IStartupManager startup;
+    private readonly UpdateCheckService updates;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly AppConfig config;
+    private readonly Dictionary<string, ServerRuntime> servers = new();
+    private readonly TransferCoordinator transfers = new();
+    private readonly FileSession localFiles = new();
     private readonly NotifyIcon tray;
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
-    private TunnelSession? session;
-    private CancellationTokenSource? connecting;
-    private bool busy, exiting, toldTray, settingsReady, updateCheckRunning, suppressSettingsEvents, resourcesDisposed, configLoadFailed;
-    private readonly CancellationTokenSource appCancellation = new();
-    private string uiState = "未连接";
-    private Color uiStateColor = Theme.Muted;
-    private readonly List<string> logHistory = new();
-    private ServerProfile? serverEditSource, serverEditDraft, ruleEditOwner;
-    private PortRule? ruleEditSource, ruleEditDraft;
-    private bool serverEditIsNew, ruleEditIsNew;
-    private Control? activePage;
-    private (string Id, string Host, int Port, string User, string Auth, string KeyPath)? boundCredentialProfile;
-    private StableRelease? availableRelease;
-
-    [DllImport("dwmapi.dll", PreserveSig = true)]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int valueSize);
-
-    private const int DwmwaUseImmersiveDarkMode = 20;
-    private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
-    private const int DwmwaBorderColor = 34;
-    private const int DwmwaCaptionColor = 35;
-    private const int DwmwaTextColor = 36;
+    private readonly ContextMenuStrip trayMenu = new();
+    private readonly System.Windows.Forms.Timer monitor = new() { Interval = 2000 };
+    private readonly bool startInTray, checkOnStart;
+    private bool ready, dirty, quitting, closing, checking, dark, notified;
+    private string updateMessage = "";
+    private Uri? updateLink;
+    internal WebView2 Browser { get; } = new() { Dock = DockStyle.Fill };
+    internal TaskCompletionSource Loaded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public MainForm(ConfigStore? configStore = null, IStartupManager? startupManager = null,
         UpdateCheckService? updateService = null, bool startInTray = false, bool allowStartupUpdateCheck = true)
     {
         store = configStore ?? new ConfigStore();
-        this.startupManager = startupManager ?? new WindowsStartupManager();
-        this.updateService = updateService ?? new UpdateCheckService();
-        ownsUpdateService = updateService == null;
+        config = store.Load();
+        startup = startupManager ?? new WindowsStartupManager();
+        config.StartWithWindows = startup.IsEnabled;
+        updates = updateService ?? new UpdateCheckService();
         this.startInTray = startInTray;
-        this.allowStartupUpdateCheck = allowStartupUpdateCheck;
+        checkOnStart = allowStartupUpdateCheck && config.CheckUpdatesOnStartup;
         Text = Program.WindowTitle;
-        Font = new Font("Microsoft YaHei UI", 9F);
-        AutoScaleMode = AutoScaleMode.Font;
-        var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
-        var minWidth = Math.Min(1000, Math.Max(900, workArea.Width - 24));
-        var minHeight = Math.Min(680, Math.Max(560, workArea.Height - 24));
-        MinimumSize = new Size(minWidth, minHeight);
-        Size = new Size(Math.Max(minWidth, Math.Min(1240, workArea.Width - 24)), Math.Max(minHeight, Math.Min(820, workArea.Height - 24)));
-        BackColor = Theme.Background;
+        using var icon = typeof(MainForm).Assembly.GetManifestResourceStream("PortBridge.assets.PortBridge.ico");
+        using var original = new Icon(icon!);
+        Icon = (Icon)original.Clone();
+        AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        appIcon = LoadApplicationIcon();
-        Icon = appIcon;
-        BuildUi();
-        tray = new NotifyIcon { Icon = Icon, Text = "PortBridge · 未连接", Visible = true };
-        var menu = new ContextMenuStrip();
-        menu.Renderer = Theme.MenuRenderer;
-        menu.BackColor = Theme.Surface; menu.ForeColor = Theme.Ink;
-        menu.Items.Add("打开主窗口", null, (_, _) => ShowWindow());
-        menu.Items.Add("断开连接", null, (_, _) => Disconnect());
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出", null, (_, _) => ExitApp());
-        tray.ContextMenuStrip = menu;
-        tray.DoubleClick += (_, _) => ShowWindow();
-        try { config = store.Load(); }
-        catch (Exception e)
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        MinimumSize = new Size(Math.Min(760, area.Width), Math.Min(520, area.Height));
+        Size = new Size(Math.Min(1240, area.Width - 20), Math.Min(820, area.Height - 20));
+        Controls.Add(Browser);
+        tray = new NotifyIcon { Icon = Icon, Text = "PortBridge", ContextMenuStrip = trayMenu, Visible = true };
+        trayMenu.Opening += (_, _) => RebuildTray();
+        tray.DoubleClick += (_, _) => RestoreWindow();
+        monitor.Tick += async (_, _) =>
         {
-            configLoadFailed = true;
-            MessageBox.Show("无法读取配置，原文件会保留。请检查或移走以下文件后重新启动：\n" + store.FilePath + "\n\n" + e.Message, "配置读取失败");
-            // Never replace an unreadable existing configuration with an empty one.
-            Shown += (_, _) => { exiting = true; Close(); };
-            return;
-        }
-        InitializeSettingsControls();
-        RefreshProfiles(config.SelectedId);
-        timer.Tick += (_, _) =>
-        {
-            if (!busy && session != null && !session.IsConnected)
+            foreach (var server in servers.Values.ToArray())
             {
-                WriteLog("连接已中断，请检查网络后重新连接。");
-                Disconnect();
+                try { await server.CheckLinksAsync(); }
+                catch (Exception e) { server.Log(e.Message); }
             }
         };
-        timer.Start();
-        FormClosing += OnClosing;
-        Shown += (_, _) =>
-        {
-            if (startInTray) Hide();
-            if (allowStartupUpdateCheck && config.CheckUpdatesOnStartup) _ = CheckForUpdatesAsync();
-        };
+        Authentication = AskCredentialAsync;
+        VerifyHost = VerifyFingerprint;
+        Confirm = message => MessageBox.Show(this, message, "PortBridge", MessageBoxButtons.OKCancel,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+        ApplyTheme();
+        Shown += Initialize;
     }
 
-    private ServerProfile? Current => config.Profiles.FirstOrDefault(p => p.Id == config.SelectedId);
-    private void RefreshProfiles(string selected)
+    private async void Initialize(object? sender, EventArgs e)
     {
-        var selectedProfile = config.Profiles.FirstOrDefault(p => p.Id == selected) ?? config.Profiles.FirstOrDefault();
-        if (selectedProfile != null) config.SelectedId = selectedProfile.Id;
-        else config.SelectedId = "";
-        serverListView?.SetServers(config.Profiles, config.SelectedId);
-        BindWorkspace();
-    }
-
-    private void BindWorkspace()
-    {
-        if (workspaceView == null) return;
-        var profile = Current;
-        (string Id, string Host, int Port, string User, string Auth, string KeyPath)? credentialIdentity = profile == null
-            ? null
-            : (profile.Id, profile.Host, profile.Port, profile.User, profile.Auth, profile.KeyPath);
-        if (credentialIdentity != boundCredentialProfile)
-        {
-            workspaceView.ClearCredential();
-            boundCredentialProfile = credentialIdentity;
-        }
-        var connected = session?.IsConnected == true;
-        var canEdit = !busy && !connected && !configLoadFailed;
-        workspaceView.Bind(profile, uiState, uiStateColor, busy, connected,
-            profile?.Rules.ToList() ?? new List<PortRule>(), logHistory, canEdit);
-        workspaceView.SetInteractionEnabled(canEdit);
-        serverListView?.SetInteractionEnabled(canEdit);
-    }
-
-    private void SelectServer(string id)
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (busy || session?.IsConnected == true)
-        {
-            MessageBox.Show(this, "当前连接中。断开后可以切换服务器或编辑映射。", "PortBridge");
-            serverListView?.SelectServer(config.SelectedId);
-            return;
-        }
-        var profile = config.Profiles.FirstOrDefault(p => p.Id == id);
-        if (profile == null) return;
-        var oldSelectedId = config.SelectedId;
-        config.SelectedId = profile.Id;
-        if (!Persist())
-        {
-            config.SelectedId = oldSelectedId;
-            RefreshProfiles(oldSelectedId);
-            return;
-        }
-        RefreshProfiles(profile.Id);
-        ShowWorkspace();
-    }
-
-    private void AddServer()
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (busy || session?.IsConnected == true) { ShowDisconnectToEditMessage(); return; }
-        serverEditIsNew = true;
-        serverEditSource = null;
-        serverEditDraft = new ServerProfile { Name = "", Host = "", User = "", Rules = new() };
-        serverEditorView!.LoadProfile(serverEditDraft, creating: true);
-        ShowPage(serverEditorHost);
-    }
-
-    private void EditServer()
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (busy || session?.IsConnected == true) { ShowDisconnectToEditMessage(); return; }
-        if (Current is not { } profile) return;
-        serverEditIsNew = false;
-        serverEditSource = profile;
-        serverEditDraft = CloneProfile(profile);
-        serverEditorView!.LoadProfile(serverEditDraft, creating: false);
-        ShowPage(serverEditorHost);
-    }
-
-    private void AddMapping()
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (busy || session?.IsConnected == true) { ShowDisconnectToEditMessage(); return; }
-        if (Current is not { } owner) return;
-        ruleEditOwner = owner;
-        ruleEditSource = null;
-        ruleEditIsNew = true;
-        ruleEditDraft = new PortRule();
-        ruleEditorView!.LoadRule(ruleEditDraft, creating: true);
-        ShowPage(ruleEditorHost);
-    }
-
-    private void EditMapping(PortRule rule)
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (busy || session?.IsConnected == true) { ShowDisconnectToEditMessage(); return; }
-        if (Current is not { } owner) return;
-        var source = owner.Rules.FirstOrDefault(x => ReferenceEquals(x, rule));
-        if (source == null) return;
-        ruleEditOwner = owner;
-        ruleEditSource = source;
-        ruleEditIsNew = false;
-        ruleEditDraft = CloneRule(source);
-        ruleEditorView!.LoadRule(ruleEditDraft, creating: false);
-        ShowPage(ruleEditorHost);
-    }
-
-    private void DeleteServer()
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (busy || session?.IsConnected == true) { ShowDisconnectToEditMessage(); return; }
-        if (Current is not { } profile || MessageBox.Show(this, $"删除服务器“{profile.Name}”？", "PortBridge", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        var index = config.Profiles.IndexOf(profile);
-        var oldSelectedId = config.SelectedId;
-        config.Profiles.RemoveAt(index);
-        var next = config.Profiles.FirstOrDefault();
-        config.SelectedId = next?.Id ?? "";
-        if (!Persist())
-        {
-            config.Profiles.Insert(index, profile);
-            config.SelectedId = oldSelectedId;
-            RefreshProfiles(oldSelectedId);
-            return;
-        }
-        RefreshProfiles(next?.Id ?? "");
-        ShowWorkspace();
-    }
-
-    private void CopyMapping(PortRule rule)
-    {
+        if (startInTray) Hide();
         try
         {
-            var endpoint = rule.LocalEndpoint();
-            Clipboard.SetText(endpoint);
-            WriteLog("已复制本机入口：" + endpoint);
-        }
-        catch (Exception e) { MessageBox.Show(this, "无法复制地址：" + e.Message, "PortBridge"); }
-    }
-
-    private void ShowDisconnectToEditMessage() => MessageBox.Show(this, "当前连接中。断开后可以切换服务器或编辑映射。", "PortBridge");
-    private void ShowPage(Control page)
-    {
-        foreach (Control child in contentHost.Controls) child.Visible = false;
-        page.Visible = true;
-        page.BringToFront();
-        activePage = page;
-    }
-
-    private void ShowWorkspace() => ShowPage(homeView);
-
-    private bool ResolveDraftNavigation()
-    {
-        if (activePage == serverEditorHost)
-        {
-            if (serverEditorView?.IsDirty == true)
+            var ui = SynchronizationContext.Current!;
+            transfers.Changed += transfer => ui.Post(_ => Send(new { type = "transfer", transfer }), null);
+            foreach (var p in config.Profiles) servers.Add(p.Id, new ServerRuntime(p, Send, Publish, transfers));
+            if (!servers.ContainsKey(config.SelectedId)) config.SelectedId = config.Profiles.FirstOrDefault()?.Id ?? "";
+            var folder = Path.Combine(AppContext.BaseDirectory, "ui");
+            if (!File.Exists(Path.Combine(folder, "index.html")))
+                throw new FileNotFoundException("未找到工作区资源，请重新安装 PortBridge 或先构建 ui 目录。");
+            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(store.DirectoryPath, "WebView2"));
+            if (quitting) return;
+            await Browser.EnsureCoreWebView2Async(env);
+            if (quitting) return;
+            var web = Browser.CoreWebView2;
+            web.SetVirtualHostNameToFolderMapping("portbridge.local", folder, CoreWebView2HostResourceAccessKind.Deny);
+            web.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            web.Settings.AreDefaultContextMenusEnabled = false;
+            web.Settings.AreHostObjectsAllowed = false;
+            web.Settings.AreDevToolsEnabled = false;
+            web.Settings.IsGeneralAutofillEnabled = false;
+            web.Settings.IsPasswordAutosaveEnabled = false;
+            web.Settings.IsZoomControlEnabled = false;
+            web.Settings.IsStatusBarEnabled = false;
+            web.NavigationStarting += (_, args) => args.Cancel = args.Uri != UiUrl || ready;
+            web.FrameNavigationStarting += (_, args) => args.Cancel = true;
+            web.NewWindowRequested += (_, args) => args.Handled = true;
+            web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
+            web.DownloadStarting += (_, args) => args.Cancel = true;
+            web.WebMessageReceived += (_, args) =>
             {
-                if (!Visible) ShowWindow();
-                var choice = MessageBox.Show(this, "服务器编辑内容尚未保存。\n\n是：保存并继续\n否：放弃修改并继续\n取消：继续编辑", "未保存修改", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-                if (choice == DialogResult.Cancel) return false;
-                if (choice == DialogResult.Yes) return CommitServerDraft();
-            }
-            ClearServerDraft();
-            return true;
+                if (!IsTrustedOrigin(args.Source) || !IsTrustedOrigin(web.Source)) return;
+                var json = args.WebMessageAsJson;
+                BeginInvoke(() => Receive(json));
+            };
+            web.Navigate(UiUrl);
+            monitor.Start();
+            if (checkOnStart) await CheckUpdates();
         }
-        if (activePage == ruleEditorHost)
+        catch (Exception ex)
         {
-            if (ruleEditorView?.IsDirty == true)
-            {
-                if (!Visible) ShowWindow();
-                var choice = MessageBox.Show(this, "服务映射编辑内容尚未保存。\n\n是：保存并继续\n否：放弃修改并继续\n取消：继续编辑", "未保存修改", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-                if (choice == DialogResult.Cancel) return false;
-                if (choice == DialogResult.Yes) return CommitRuleDraft();
-            }
-            ClearRuleDraft();
-            return true;
+            Loaded.TrySetException(ex);
+            var detail = ex is WebView2RuntimeNotFoundException ? "请安装 Microsoft Edge WebView2 Runtime 后重试。" : ex.Message;
+            MessageBox.Show(detail, "PortBridge 无法启动", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            quitting = true;
+            Close();
         }
-        return true;
     }
 
-    private void CancelEditor()
+    internal static bool IsTrustedOrigin(string source) => string.Equals(source, UiUrl, StringComparison.Ordinal);
+
+    private void Send(object message)
     {
-        if (activePage == serverEditorHost) ClearServerDraft();
-        if (activePage == ruleEditorHost) ClearRuleDraft();
-        ShowWorkspace();
+        if (ready && !quitting && IsTrustedOrigin(Browser.CoreWebView2.Source))
+            Browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, Wire));
     }
 
-    private void BackFromEditor()
+    private object Snapshot() => new
     {
-        if (!ResolveDraftNavigation()) return;
-        ShowWorkspace();
-    }
-
-    private void SaveServerDraft()
-    {
-        if (CommitServerDraft()) ShowWorkspace();
-    }
-
-    private bool CommitServerDraft()
-    {
-        if (serverEditDraft == null || serverEditorView == null) return false;
-        var draft = CloneProfile(serverEditDraft);
-        serverEditorView.ApplyTo(draft);
-        try { draft.ValidateConnection(); }
-        catch (Exception e) { MessageBox.Show(this, e.Message, "请检查服务器"); return false; }
-
-        var oldSelected = config.SelectedId;
-        var index = serverEditIsNew ? -1 : config.Profiles.FindIndex(p => p.Id == draft.Id);
-        if (!serverEditIsNew && index < 0) { MessageBox.Show(this, "服务器已不存在，请重新打开编辑。", "PortBridge"); return false; }
-        if (serverEditIsNew) config.Profiles.Add(draft);
-        else config.Profiles[index] = draft;
-        config.SelectedId = draft.Id;
-        if (!Persist())
+        profiles = config.Profiles.Select(p => new
         {
-            if (serverEditIsNew) config.Profiles.Remove(draft);
-            else config.Profiles[index] = serverEditSource!;
-            config.SelectedId = oldSelected;
-            return false;
-        }
-        ClearServerDraft();
-        RefreshProfiles(draft.Id);
-        ShowWorkspace();
-        return true;
-    }
-
-    private void SaveRuleDraft()
-    {
-        if (CommitRuleDraft()) ShowWorkspace();
-    }
-
-    private void DeleteRuleDraft()
-    {
-        if (ruleEditOwner == null || ruleEditSource == null || ruleEditIsNew) return;
-        if (MessageBox.Show(this, $"删除服务映射“{ruleEditSource.Name}”？", "PortBridge", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        DeleteRuleDraftConfirmed();
-    }
-
-    private void DeleteRuleDraftConfirmed()
-    {
-        if (ruleEditOwner == null || ruleEditSource == null || ruleEditIsNew) return;
-        var index = ruleEditOwner.Rules.IndexOf(ruleEditSource);
-        if (index < 0) return;
-        ruleEditOwner.Rules.RemoveAt(index);
-        var oldSelected = config.SelectedId;
-        config.SelectedId = ruleEditOwner.Id;
-        if (!Persist())
-        {
-            ruleEditOwner.Rules.Insert(index, ruleEditSource);
-            config.SelectedId = oldSelected;
-            return;
-        }
-        var ownerId = ruleEditOwner.Id;
-        ClearRuleDraft();
-        RefreshProfiles(ownerId);
-        ShowWorkspace();
-    }
-
-    private bool CommitRuleDraft()
-    {
-        if (ruleEditOwner == null || ruleEditDraft == null || ruleEditorView == null) return false;
-        var draft = CloneRule(ruleEditDraft);
-        ruleEditorView.ApplyTo(draft);
-        try
-        {
-            draft.Validate();
-            if (draft.Enabled && ruleEditOwner.Rules.Any(r => !ReferenceEquals(r, ruleEditSource) && r.Enabled && r.LocalPort == draft.LocalPort))
-                throw new InvalidOperationException("已启用映射的本地端口不能重复。");
-        }
-        catch (Exception e) { MessageBox.Show(this, e.Message, "请检查服务映射"); return false; }
-
-        var oldSelected = config.SelectedId;
-        var index = ruleEditIsNew ? -1 : ruleEditOwner.Rules.IndexOf(ruleEditSource!);
-        if (!ruleEditIsNew && index < 0) { MessageBox.Show(this, "服务映射已不存在，请重新打开编辑。", "PortBridge"); return false; }
-        if (ruleEditIsNew) ruleEditOwner.Rules.Add(draft);
-        else ruleEditOwner.Rules[index] = draft;
-        config.SelectedId = ruleEditOwner.Id;
-        if (!Persist())
-        {
-            if (ruleEditIsNew) ruleEditOwner.Rules.Remove(draft);
-            else ruleEditOwner.Rules[index] = ruleEditSource!;
-            config.SelectedId = oldSelected;
-            return false;
-        }
-        var ownerId = ruleEditOwner.Id;
-        ClearRuleDraft();
-        RefreshProfiles(ownerId);
-        ShowWorkspace();
-        return true;
-    }
-
-    private void ClearServerDraft()
-    {
-        serverEditSource = null; serverEditDraft = null; serverEditIsNew = false;
-    }
-
-    private void ClearRuleDraft()
-    {
-        ruleEditOwner = null; ruleEditSource = null; ruleEditDraft = null; ruleEditIsNew = false;
-    }
-
-    private static ServerProfile CloneProfile(ServerProfile source) => new()
-    {
-        Id = source.Id, Name = source.Name, Host = source.Host, Port = source.Port, User = source.User,
-        Auth = source.Auth, KeyPath = source.KeyPath,
-        Rules = new System.ComponentModel.BindingList<PortRule>((source.Rules ?? new()).Select(CloneRule).ToList())
+            p.Id, p.Name, p.Host, p.Port, p.User, p.Auth, p.Kind, p.DefaultPage, keyPath = Path.GetFileName(p.KeyPath), p.Rules
+        }),
+        config.SelectedId, config.Theme, dark, config.StartWithWindows, config.CheckUpdatesOnStartup,
+        version = BuildName, updateMessage, updateAvailable = updateLink != null, checking,
+        connections = servers.ToDictionary(pair => pair.Key, pair => pair.Value.Snapshot())
     };
 
-    private static PortRule CloneRule(PortRule source) => new()
+    private void Publish()
     {
-        Enabled = source.Enabled, Name = source.Name, LocalPort = source.LocalPort,
-        TargetHost = source.TargetHost, TargetPort = source.TargetPort, Protocol = source.Protocol, Path = source.Path
-    };
-    private bool Persist()
-    {
-        if (configLoadFailed) return false;
-        try { store.Save(config); return true; }
-        catch (Exception e) { MessageBox.Show(this, "无法保存配置：" + e.Message, "PortBridge"); return false; }
+        if (quitting) return;
+        tray.Text = $"PortBridge · {servers.Values.Count(s => s.Online)} 台在线";
+        Send(new { type = "state", state = Snapshot() });
     }
 
-    private void InitializeSettingsControls()
+    private async Task CheckUpdates()
     {
-        try
-        {
-            config.StartWithWindows = startupManager.IsEnabled;
-            autoStartToggle.Checked = config.StartWithWindows;
-        }
-        catch (Exception e)
-        {
-            autoStartToggle.Checked = false;
-            autoStartToggle.Enabled = false;
-            startupMessage.Text = "无法读取登录启动状态：" + e.Message;
-            startupMessage.ForeColor = Theme.Error;
-        }
-        autoUpdateToggle.Checked = config.CheckUpdatesOnStartup;
-        if (string.IsNullOrEmpty(startupMessage.Text)) startupMessage.Text = config.StartWithWindows ? "已启用，登录后将缩至托盘。" : "已关闭。";
-
-        settingsReady = true;
-        autoStartToggle.CheckedChanged += (_, _) =>
-        {
-            if (!settingsReady || suppressSettingsEvents) return;
-            var previous = config.StartWithWindows;
-            try
-            {
-                startupManager.SetEnabled(autoStartToggle.Checked);
-                config.StartWithWindows = autoStartToggle.Checked;
-                if (!Persist())
-                {
-                    startupManager.SetEnabled(previous);
-                    config.StartWithWindows = previous;
-                    suppressSettingsEvents = true;
-                    autoStartToggle.Checked = previous;
-                    suppressSettingsEvents = false;
-                    return;
-                }
-                startupMessage.ForeColor = Theme.Muted;
-                startupMessage.Text = previous == config.StartWithWindows
-                    ? "设置已保存。"
-                    : config.StartWithWindows ? "已启用，登录后将缩至托盘。" : "已关闭。";
-            }
-            catch (Exception e)
-            {
-                config.StartWithWindows = previous;
-                suppressSettingsEvents = true;
-                autoStartToggle.Checked = previous;
-                suppressSettingsEvents = false;
-                startupMessage.ForeColor = Theme.Error;
-                startupMessage.Text = "无法更新登录启动设置：" + e.Message;
-            }
-        };
-        autoUpdateToggle.CheckedChanged += (_, _) =>
-        {
-            if (!settingsReady || suppressSettingsEvents) return;
-            var previous = config.CheckUpdatesOnStartup;
-            config.CheckUpdatesOnStartup = autoUpdateToggle.Checked;
-            if (!Persist())
-            {
-                config.CheckUpdatesOnStartup = previous;
-                suppressSettingsEvents = true;
-                autoUpdateToggle.Checked = previous;
-                suppressSettingsEvents = false;
-            }
-        };
-        checkUpdatesButton.Click += async (_, _) => await CheckForUpdatesAsync();
-        openUpdateButton.Click += (_, _) => OpenUpdate();
+        if (checking) return;
+        checking = true;
+        updateLink = null;
+        updateMessage = "正在检查更新…";
+        Publish();
+        var result = await updates.CheckAsync(Version, lifetime.Token, BuildName.Contains('-'));
+        if (quitting) return;
+        checking = false;
+        updateMessage = result.Message;
+        updateLink = result.Status == UpdateCheckStatus.UpdateAvailable ? result.UpdateUri : null;
+        Publish();
     }
 
-    private static Version CurrentVersion
+    internal ContextMenuStrip RebuildTray()
     {
-        get
+        while (trayMenu.Items.Count > 0) trayMenu.Items[0].Dispose();
+        trayMenu.Items.Add("打开 PortBridge", null, (_, _) => RestoreWindow());
+        var active = servers.Values.Where(x => x.InUse).ToArray();
+        if (active.Length > 0)
         {
-            var info = typeof(MainForm).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            if (info != null && Version.TryParse(info.Split('+')[0], out var parsed)) return parsed;
-            return new Version(0, 3, 0);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            foreach (var entry in active)
+            {
+                var p = entry.Profile;
+                var name = $"断开 {p.Name} · {p.User}@{p.Host}:{p.Port}".Replace("&", "&&");
+                trayMenu.Items.Add(name, null, async (_, _) => await TrayAction(() => Disconnect([entry])));
+            }
+            trayMenu.Items.Add("断开全部", null, async (_, _) => await TrayAction(() => Disconnect(active, true)));
         }
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("退出", null, async (_, _) => await TrayAction(ExitApp));
+        return trayMenu;
     }
 
-    private static string DisplayCurrentVersion() => UpdateCheckService.DisplayVersion(CurrentVersion);
-
-    private async Task CheckForUpdatesAsync()
+    private async Task TrayAction(Func<Task> action)
     {
-        if (updateCheckRunning || IsDisposed) return;
-        updateCheckRunning = true;
-        checkUpdatesButton.Enabled = false;
-        updateStatus.ForeColor = Theme.Muted;
-        updateStatus.Text = "正在检查 GitHub 最新稳定版…";
-        openUpdateButton.Visible = false;
-        try
+        try { await action(); }
+        catch (OperationCanceledException) { RestoreWindow(); }
+        catch (Exception e) { MessageBox.Show(e.Message, "PortBridge", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
+    internal Func<string, bool> Confirm;
+
+    private async Task Disconnect(ServerRuntime[] targets, bool all = false, bool exit = false)
+    {
+        var impacted = targets.Where(s => s.InUse && (all || s.ActiveWork)).ToArray();
+        var pending = exit && transfers.HasPending;
+        if (impacted.Length > 0 || pending)
         {
-            var result = await updateService.CheckAsync(CurrentVersion, appCancellation.Token);
-            if (IsDisposed || exiting || appCancellation.IsCancellationRequested) return;
-            updateStatus.Text = result.Message;
-            updateStatus.ForeColor = result.Status == UpdateCheckStatus.Failed ? Theme.Error
-                : result.Status == UpdateCheckStatus.UpdateAvailable ? Theme.Accent : Theme.Muted;
-            availableRelease = result.Status == UpdateCheckStatus.UpdateAvailable ? result.Release : null;
-            openUpdateButton.Visible = availableRelease != null;
-            serverListView?.SetUpdateNotice(availableRelease != null);
+            var detail = string.Join("\n", impacted.Select(s =>
+                $"{s.Profile.Name} · {s.Profile.User}@{s.Profile.Host}:{s.Profile.Port}　终端 {s.Ssh?.TerminalIds.Length ?? 0}　转发 {s.Ssh?.ActiveRuleIds.Length ?? 0}　传输 {s.Files?.Transfers.Count(t => t.Status is "queued" or "running") ?? 0}"));
+            var message = exit ? "确定退出 PortBridge？" : "断开以下连接将终止相应工作，确定继续？";
+            if (pending) message += "\n退出将停止传输并丢弃断点。若目标离线，临时文件可能留在目标目录。";
+            if (!Confirm(message + "\n\n" + detail)) throw new OperationCanceledException();
         }
-        catch (OperationCanceledException) when (appCancellation.IsCancellationRequested)
+        if (exit)
         {
+            comparing?.Cancel();
+            pendingPreview = null;
+            await transfers.StopAsync();
+            await localFiles.DisposeAsync();
+        }
+        await Task.WhenAll(targets.Select(s => s.DisconnectAsync()));
+    }
+
+    internal async Task ExitApp()
+    {
+        if (closing) return;
+        if (dirty && !Confirm("编辑内容尚未保存。确定放弃修改并退出？\n选择取消可以返回工作区保存。"))
+        {
+            RestoreWindow();
             return;
         }
-        catch (Exception)
-        {
-            if (IsDisposed || exiting) return;
-            updateStatus.Text = "更新检查失败，请稍后重试。";
-            updateStatus.ForeColor = Theme.Error;
-            availableRelease = null;
-            openUpdateButton.Visible = false;
-            serverListView?.SetUpdateNotice(false);
-        }
-        finally
-        {
-            updateCheckRunning = false;
-            if (!IsDisposed)
-            {
-                updateCheckRunning = false;
-                checkUpdatesButton.Enabled = true;
-            }
-        }
-    }
-
-    private void OpenUpdate()
-    {
-        var target = availableRelease == null ? null : availableRelease.SetupAsset ?? availableRelease.ReleasePage;
-        if (target == null || target.Scheme != Uri.UriSchemeHttps || !target.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return;
-        try { Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true }); }
-        catch (Exception e) { updateStatus.Text = "无法打开下载页面：" + e.Message; updateStatus.ForeColor = Theme.Error; }
-    }
-
-    private void ShowSettingsPage(bool showSettings)
-    {
-        if (showSettings)
-        {
-            if (!ResolveDraftNavigation()) return;
-            ShowPage(settingsView);
-        }
-        else ShowWorkspace();
-    }
-
-    private async Task Connect(string credential)
-    {
-        if (busy || session != null || Current is not { } p || configLoadFailed) return;
-        try { p.Validate(); } catch (Exception e) { MessageBox.Show(this, e.Message, "请检查配置"); return; }
-        if (!Persist()) return;
-        busy = true; SetEditing(false); SetStatus("连接中…", Color.FromArgb(245, 185, 72));
-        connecting = new CancellationTokenSource();
-        var candidate = new TunnelSession();
-        candidate.Error += message => Ui(() => WriteLog("连接提示：" + message));
+        closing = true;
         try
         {
-            await candidate.ConnectAsync(p, credential, TrustHost, connecting.Token);
-            if (exiting) { candidate.Dispose(); return; }
-            session = candidate;
-            SetStatus("已连接", Theme.Accent);
-            WriteLog("隧道已建立：" + string.Join("；", p.Rules.Where(r => r.Enabled).Select(r => r.Name + " → 127.0.0.1:" + r.LocalPort)));
-            WriteLog("目标服务是否可用，请打开对应网页或客户端验证。");
+            await Disconnect(servers.Values.Where(s => s.InUse).ToArray(), true, exit: true);
+            quitting = true;
+            Close();
         }
-        catch (Exception e)
-        {
-            candidate.Dispose(); SetStatus("连接失败", Theme.Error);
-            WriteLog("连接失败：" + e.Message);
-            if (!exiting) MessageBox.Show(this, e.Message + "\n\n请检查 SSH 地址、认证、转发权限及本地端口占用。", "连接失败");
-        }
-        finally
-        {
-            credential = ""; workspaceView?.ClearCredential(); busy = false; connecting.Dispose(); connecting = null;
-            SetEditing(session == null);
-            if (exiting) Close();
-        }
+        finally { closing = false; }
     }
 
-    private bool TrustHost(string endpoint, string fingerprint)
+    private void RestoreWindow()
     {
-        if (exiting) return false;
-        return (bool)Invoke(() =>
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        Browser.Focus();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.WindowsShutDown) quitting = true;
+        if (!quitting)
         {
-            if (config.TrustedHosts.TryGetValue(endpoint, out var saved))
+            e.Cancel = true;
+            Hide();
+            if (!notified)
             {
-                if (saved == fingerprint) return true;
-                WriteLog("服务器指纹发生变化，已拒绝连接。");
-                MessageBox.Show(this, "服务器指纹与已保存记录不一致，已拒绝连接。\n\n" + endpoint + "\n原指纹：" + saved + "\n当前指纹：" + fingerprint + "\n\n确认服务器重装或密钥轮换后，可在本地 settings.json 中移除对应 TrustedHosts 记录，再连接并核对新指纹。", "服务器身份变化", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return false;
+                tray.ShowBalloonTip(3000, "PortBridge 仍在运行", "终端、传输和转发会继续。请从托盘打开或退出。", ToolTipIcon.Info);
+                notified = true;
             }
-            var accept = MessageBox.Show(this, "首次连接，请与服务器管理员提供的指纹核对：\n\n" + endpoint + "\n" + fingerprint + "\n\n是否信任并保存此服务器指纹？", "确认 SSH 服务器身份", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-            if (!accept) return false;
-            config.TrustedHosts[endpoint] = fingerprint;
-            if (Persist()) return true;
-            config.TrustedHosts.Remove(endpoint); return false;
-        });
+        }
+        base.OnFormClosing(e);
     }
 
-    private void Disconnect()
-    {
-        if (busy) return;
-        session?.Dispose(); session = null; SetEditing(true); SetStatus("未连接", Theme.Muted); WriteLog("隧道已断开。");
-    }
-    private void SetEditing(bool enabled)
-    {
-        BindWorkspace();
-    }
-    private void SetStatus(string message, Color color)
-    {
-        uiState = message; uiStateColor = color;
-        BindWorkspace();
-        if (tray != null) tray.Text = ("PortBridge · " + message)[..Math.Min(63, ("PortBridge · " + message).Length)];
-    }
-    private void OpenService(PortRule rule)
-    {
-        if (session?.IsConnected != true) { MessageBox.Show(this, "请先建立连接。", "PortBridge"); return; }
-        if (!rule.Enabled || rule.Protocol == "tcp") return;
-        try { Process.Start(new ProcessStartInfo(rule.BrowserUrl()) { UseShellExecute = true }); }
-        catch (Exception e) { MessageBox.Show(this, e.Message, "打开服务"); }
-    }
-    private void WriteLog(string message)
-    {
-        var line = DateTime.Now.ToString("HH:mm:ss") + "  " + message.Replace("\r", " ").Replace("\n", " ");
-        logHistory.Add(line);
-        if (logHistory.Count > 250) logHistory.RemoveRange(0, logHistory.Count - 200);
-        BindWorkspace();
-    }
-    private void Ui(Action action) { if (!IsDisposed && IsHandleCreated) BeginInvoke(action); }
-    private void ShowWindow() { if (!Visible) Show(); WindowState = FormWindowState.Normal; Activate(); }
-    private void OnClosing(object? sender, FormClosingEventArgs e)
-    {
-        if (e.CloseReason == CloseReason.WindowsShutDown) { exiting = true; appCancellation.Cancel(); }
-        if (!exiting)
-        {
-            if (!configLoadFailed) Persist();
-            e.Cancel = true; Hide();
-            if (!toldTray) { tray.ShowBalloonTip(3000, "PortBridge 仍在运行", "从右下角托盘打开；选择“退出”可停止转发。", ToolTipIcon.Info); toldTray = true; }
-        }
-    }
-    private void ExitApp()
-    {
-        if (!ResolveDraftNavigation()) return;
-        if (!configLoadFailed && !busy) Persist();
-        exiting = true; connecting?.Cancel(); appCancellation.Cancel();
-        if (!busy) Close();
-    }
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing && !resourcesDisposed)
-        {
-            resourcesDisposed = true;
-            timer.Dispose(); session?.Dispose(); tray?.Dispose(); connecting?.Dispose();
-            appCancellation.Cancel(); appCancellation.Dispose();
-            if (ownsUpdateService) updateService.Dispose();
-            appIcon.Dispose();
-        }
-        base.Dispose(disposing);
-    }
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
 
-    protected override void OnHandleCreated(EventArgs e)
+    private void ApplyTheme()
     {
-        base.OnHandleCreated(e);
-        try
-        {
-            var enabled = 1;
-            if (DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
-                DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkModeBefore20H1, ref enabled, sizeof(int));
-            var borderColor = ToColorRef(Theme.Line);
-            var captionColor = ToColorRef(Theme.Background);
-            var textColor = ToColorRef(Theme.Ink);
-            DwmSetWindowAttribute(Handle, DwmwaBorderColor, ref borderColor, sizeof(int));
-            DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
-            DwmSetWindowAttribute(Handle, DwmwaTextColor, ref textColor, sizeof(int));
-        }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        dark = config.Theme == "dark" || (config.Theme == "system" &&
+            Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is 0);
+        var flag = dark ? 1 : 0;
+        var caption = dark ? Color.FromArgb(15, 16, 17) : Color.FromArgb(245, 246, 243);
+        var color = ColorTranslator.ToWin32(caption);
+        BackColor = caption;
+        Browser.DefaultBackgroundColor = caption;
+        DwmSetWindowAttribute(Handle, 20, ref flag, sizeof(int));
+        DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
+        trayMenu.BackColor = dark ? Color.FromArgb(28, 30, 32) : Color.White;
+        trayMenu.ForeColor = dark ? Color.WhiteSmoke : Color.FromArgb(25, 27, 21);
+        trayMenu.Renderer = new MenuRenderer(dark);
+        foreach (var prompt in OwnedForms.OfType<ConnectPrompt>()) prompt.ApplyTheme(dark);
     }
-
-    private static int ToColorRef(Color color) => color.R | (color.G << 8) | (color.B << 16);
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == Program.RestoreWindowMessage)
-        {
-            ShowWindow();
-            return;
-        }
+        if (m.Msg == Program.RestoreWindowMessage) { RestoreWindow(); return; }
+        if (m.Msg == 0x001A && ready && config.Theme == "system")
+            BeginInvoke(() => { ApplyTheme(); Publish(); });
         base.WndProc(ref m);
     }
 
-    private static Icon LoadApplicationIcon()
+    protected override void Dispose(bool disposing)
     {
-        var resource = typeof(MainForm).Assembly.GetManifestResourceNames()
-            .FirstOrDefault(x => x.EndsWith("assets.PortBridge.ico", StringComparison.OrdinalIgnoreCase));
-        if (resource != null)
+        if (disposing && !IsDisposed)
         {
-            using var stream = typeof(MainForm).Assembly.GetManifestResourceStream(resource);
-            if (stream != null)
-            {
-                using var loaded = new Icon(stream);
-                return (Icon)loaded.Clone();
-            }
+            quitting = true;
+            lifetime.Cancel();
+            monitor.Dispose();
+            tray?.Dispose();
+            trayMenu.Dispose();
+            updates?.Dispose();
+            lifetime.Dispose();
         }
-        return (Icon)SystemIcons.Application.Clone();
+        base.Dispose(disposing);
     }
+}
 
-    private void ExportProfile()
+internal sealed class MenuRenderer(bool dark) : ToolStripProfessionalRenderer
+{
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
     {
-        if (configLoadFailed || Current == null) return;
-        using var d = new SaveFileDialog { Filter = "PortBridge 配置 (*.json)|*.json", FileName = "profile.json" };
-        if (d.ShowDialog(this) != DialogResult.OK) return;
-        try
-        {
-            // Do not export private-key paths or trusted-host decisions.
-            var copy = JsonSerializer.Deserialize<ServerProfile>(JsonSerializer.Serialize(Current))!;
-            copy.KeyPath = "";
-            File.WriteAllText(d.FileName, JsonSerializer.Serialize(copy, ConfigStore.Json));
-            WriteLog("配置已导出，不包含密码、私钥文件内容、私钥路径或服务器信任记录。分享前请检查主机地址和用户名。");
-        }
-        catch (Exception e) { MessageBox.Show(this, e.Message, "导出失败"); }
+        if (!e.Item.Selected) return;
+        using var brush = new SolidBrush(dark ? Color.FromArgb(49, 53, 54) : Color.FromArgb(237, 243, 218));
+        e.Graphics.FillRectangle(brush, new Rectangle(Point.Empty, e.Item.Size));
     }
-    private void ImportProfile()
-    {
-        if (!ResolveDraftNavigation() || configLoadFailed) return;
-        using var d = new OpenFileDialog { Filter = "PortBridge 配置 (*.json)|*.json" };
-        if (d.ShowDialog(this) != DialogResult.OK) return;
-        try
-        {
-            var p = JsonSerializer.Deserialize<ServerProfile>(File.ReadAllText(d.FileName)) ?? throw new InvalidDataException("配置为空。");
-            if (p.Rules == null || p.Rules.Any(r => r == null)) throw new InvalidDataException("转发规则格式错误。");
-            var oldSelectedId = config.SelectedId;
-            var index = config.Profiles.Count;
-            p.Id = Guid.NewGuid().ToString("N");
-            config.Profiles.Insert(index, p);
-            config.SelectedId = p.Id;
-            if (!Persist())
-            {
-                config.Profiles.RemoveAt(index);
-                config.SelectedId = oldSelectedId;
-                RefreshProfiles(oldSelectedId);
-                return;
-            }
-            RefreshProfiles(p.Id);
-            ShowWorkspace();
-            WriteLog("已导入。请检查主机、认证和规则，然后手动连接。");
-        }
-        catch (Exception e) { MessageBox.Show(this, e.Message, "导入失败"); }
-    }
+    protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) { }
 }
