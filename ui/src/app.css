@@ -1,108 +1,4 @@
-@font-face {
-  font-family: Inter;
-  src: url('/fonts/inter.woff2') format('woff2');
-  font-weight: 100 900;
-  font-display: swap;
-}
-@font-face {
-  font-family: "Space Grotesk";
-  src: url('/fonts/space-grotesk.woff2') format('woff2');
-  font-weight: 300 700;
-  font-display: swap;
-}
-:root {
-  color-scheme: light dark;
-  --page: light-dark(#f5f6f3, #0f1011);
-  --panel: light-dark(#fdfefc, #161819);
-  --surface: light-dark(#ecefe9, #1c1e20);
-  --line: light-dark(#d9ded6, #303335);
-  --subtle: light-dark(#e9ede6,#27292b);
-  --selected: light-dark(#e6eae2, #272b2d);
-  --ink: light-dark(#191b15, #f5f5f2);
-  --muted: light-dark(#565a4d, #afb4b7);
-  --accent: #d9fb06;
-  --accent-ink: #181e02;
-  --accent-text: light-dark(#455600, #d9fb06);
-  --accent-soft: light-dark(#edf3da, #293015);
-  --danger: light-dark(#972826, #ffb7ae);
-  --success: light-dark(#235327, #a7e6ab);
-  --input: light-dark(#fff,#1c1e20);
-  --focus: light-dark(#73882f, #bbdc08);
-  --gutter: clamp(18px, 2.4vw, 32px);
-  font-family: Inter, "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.5;
-  color: var(--ink);
-  background: var(--page);
-  font-synthesis: none;
-  -webkit-font-smoothing: antialiased;
-}
-:root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark}
-* { box-sizing: border-box; scrollbar-width:thin; scrollbar-color:color-mix(in srgb, var(--ink) 23%, transparent) transparent }
-body, #app { margin:0; height:100dvh; overflow:hidden }
-body { user-select:none }
-h1,h2,h3,p { margin:0 }
-h1 { font-size:22px; letter-spacing:-.035em; font-weight:650; line-height:1.35 }
-h2 { font-weight:650; font-size:16px; line-height:1.45 }
-h3 { font-size:14px; font-weight:620 }
-small { font-size:12px; color:var(--muted) }
-svg { width:16px; height:16px; stroke-width:1.75; flex:none }
-button, input, select { font:inherit; color:inherit; line-height:1.3 }
-button, .icon, .theme-select {
-  display:inline-flex; align-items:center; justify-content:center; flex:none;
-  white-space:nowrap; gap:7px; cursor:pointer; background:transparent;
-  min-height:34px; padding:0 13px; font-size:13px; font-weight:500;
-  border:1px solid var(--line); border-radius:8px;
-  transition:background-color .15s, border-color .15s, color .15s, transform .15s;
-}
-button:disabled { cursor:default; opacity:.42 }
-button:enabled:hover, summary.icon:hover, .theme-select:hover { background:var(--surface); border-color:var(--line) }
-button:enabled:active { transform:translateY(1px) }
-button.primary { background:var(--accent); color:var(--accent-ink); border-color:transparent; font-weight:650 }
-button.primary:enabled:hover { background:var(--ink); color:var(--panel); border-color:transparent }
-button.danger, button.danger:enabled:hover { background:var(--danger); color:var(--panel); border-color:transparent }
-button.plain, .icon, .theme-select { border-color:transparent; color:var(--muted) }
-button.plain { padding:0 9px }
-button.plain:enabled:hover, button.icon:enabled:hover, summary.icon:hover, .theme-select:hover {
-  color:var(--ink); background:var(--selected); border-color:transparent
-}
-button.negative:hover { background:color-mix(in srgb,var(--danger) 9%,transparent); color:var(--danger) }
-button.selected { color:var(--ink); background:var(--selected) }
-.icon { padding:0; min-height:32px; width:32px; border-radius:7px }
-.icon.small { min-height:27px; width:27px; border-radius:6px }
-.small svg { width:15px; height:15px }
-summary { list-style:none }
-summary::-webkit-details-marker { display:none }
-button:focus-visible, summary:focus-visible, .file-row:focus-visible, .theme-select:has(select:focus-visible) {
-  outline:2px solid var(--focus); outline-offset:-2px
-}
-input,select {
-  width:100%; height:38px; min-width:0; padding:0 11px; border:1px solid var(--line); border-radius:8px;
-  background:var(--input); font-size:13px; color:var(--ink); outline:none; caret-color:var(--accent-text)
-}
-input::placeholder { color:var(--muted); font-weight:400; opacity:.87 }
-input:focus, select:focus { border-color:var(--focus); box-shadow:0 0 0 2px var(--accent-soft) }
-select { cursor:pointer }
-input[type=checkbox] { margin:0; width:14px; height:14px; accent-color:var(--accent-text); cursor:pointer }
-input[type=checkbox]:focus-visible { outline:2px solid var(--focus); outline-offset:2px }
-.row { display:flex; align-items:center; min-width:0 }
-.gap { gap:8px }
-.grow { flex:1; min-width:0; min-height:0 }
-.end { margin-left:auto }
-.first { margin-right:auto }
-.cut { display:block; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-.muted { color:var(--muted) }
-.negative { color:var(--danger) !important }
-.positive { color:var(--success) }
-.scroller { min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable }
-.endpoint { font-variant-numeric:tabular-nums; font-size:13px; user-select:text }
-.starting { height:100%; display:grid; place-content:center; justify-items:center; gap:12px; color:var(--muted) }
-.spin { animation:rotate 1s linear infinite }
-@keyframes rotate { to { transform:rotate(360deg) } }
-@keyframes appear { from { opacity:.55; transform:translateY(3px) } }
-@media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important } }
+@import './base.css';
 
 /* At 1240px the 224px rail, 1008px sheet and 8px inset share the full width. */
 .shell {
@@ -125,6 +21,7 @@ aside { grid-column:1; grid-row:1/3; display:flex; flex-direction:column; paddin
 .side-tools button { justify-content:flex-start; width:100%; gap:10px; min-height:37px }
 .side-tools button.selected svg { color:var(--accent-text) }
 .side-tools button span { font-size:12px; color:var(--accent-text) }
+.side-tools strong { font-weight:inherit }
 .server-item { position:relative }
 .server-item .server-more { position:absolute; top:50%; right:6px; translate:0 -50%; visibility:hidden }
 .server-item:is(:hover,:focus-within) .server-more { visibility:visible }
@@ -191,6 +88,28 @@ button.back { margin:0 0 18px -9px }
 .primary svg:last-child { stroke-width:2 }
 .preferences { margin:0 auto; width:100%; max-width:720px; animation:appear .2s ease-out }
 .preferences h1 { margin-bottom:14px }
+.preference-tabs { display:flex; gap:18px; border-bottom:1px solid var(--line) }
+.preference-tabs button.plain { position:relative; padding:0 3px; height:44px; border:0; border-radius:0 }
+.preference-tabs button[aria-pressed=true] { color:var(--ink); font-weight:650 }
+.preference-tabs button[aria-pressed=true]::after { content:""; position:absolute; inset:auto 0 -1px; height:2px; background:var(--accent-text) }
+.preferences progress { display:block; width:100%; height:5px; border:0; margin:8px 0; accent-color:var(--accent-text) }
+.market p { font-size:13px; color:var(--muted); margin-top:5px; line-height:1.65; overflow-wrap:anywhere }
+.market-heading { flex-wrap:wrap; padding:25px 0 20px }
+.market-heading .grow { flex-basis:230px }
+.market-heading p { margin:3px 0 0; font-size:12px }
+.market-status { font-size:13px; color:var(--muted); flex-wrap:wrap; padding:10px 14px; background:var(--surface); border-radius:9px; margin-bottom:16px; overflow-wrap:anywhere }
+.market-status progress { margin:0 }
+.extension-item { display:flex; flex-wrap:wrap; align-items:center; gap:16px; padding:22px 0; border-block-start:1px solid var(--subtle) }
+.extension-item .grow { flex-basis:240px }
+.extension-item .row { flex-wrap:wrap; overflow-wrap:anywhere }
+.extension-item h3 { font-size:16px }
+.extension-icon { display:grid; place-content:center; background:var(--accent-soft); color:var(--accent-text); width:46px; height:46px; border-radius:12px; align-self:flex-start }
+.extension-icon svg { width:23px; height:23px }
+.market-controls { margin-left:auto }
+.empty-market { text-align:center; padding:56px 0 }
+.empty-market svg { width:32px; height:32px; margin-bottom:12px; color:var(--muted) }
+.preferences .setting .update-actions { flex-wrap:wrap; justify-content:flex-end }
+.preferences .setting .grow { flex-basis:180px }
 .setting { display:flex; align-items:center; gap:20px; padding:24px 0; border-bottom:1px solid var(--subtle); justify-content:space-between }
 .setting p { color:var(--muted); font-size:13px; margin-top:6px }
 .setting .segmented { flex:none }

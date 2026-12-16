@@ -14,3 +14,5 @@ The local interface bundles [Vue](https://github.com/vuejs/core), [xterm.js and 
 [Inter](ui/fonts/inter-OFL.txt) and [Space Grotesk](ui/fonts/space-grotesk-OFL.txt) are distributed under the SIL Open Font License 1.1.
 
 Microsoft Edge WebView2 Runtime is installed separately and governed by Microsoft's runtime license terms.
+
+The optional DB管理 package includes [MySqlConnector](https://github.com/mysql-net/MySqlConnector), [Npgsql](https://github.com/npgsql/npgsql), [Microsoft.Data.Sqlite](https://github.com/dotnet/efcore), [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw), SQLite and [Microsoft.Data.SqlClient](https://github.com/dotnet/SqlClient). See the licenses and notices in the extension archive.

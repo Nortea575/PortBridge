@@ -42,9 +42,11 @@ jobs:
           "ISCC_PATH=$(Join-Path $installDir 'ISCC.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build Windows package
         shell: pwsh
-        run: ./build.ps1 -IsccPath $env:ISCC_PATH
+        run: ./build.ps1 -IsccPath $env:ISCC_PATH -PreserveStaging
       - name: Validate
         run: dotnet run --project tests/PortBridge.Tests -c Release
+      - name: Test packaged DB client
+        run: dotnet run --project tests/Database.Tests -c Release -- (Resolve-Path dist/setup-staging/extensions/db/worker/PortBridge.Database.exe).Path
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -72,5 +74,12 @@ jobs:
           [IO.File]::WriteAllText($notesPath, $notes + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
           $assetPath = Join-Path (Get-Location) (Join-Path 'dist' $assetName)
           if (!(Test-Path -LiteralPath $assetPath)) { throw "Release package not found: $assetPath" }
-          gh release create $tag $assetPath --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "PortBridge $tag" --notes-file $notesPath
+          $catalogPath = Resolve-Path dist/PortBridge-extensions.json
+          $catalog = Get-Content $catalogPath -Raw | ConvertFrom-Json
+          $packages = foreach ($item in $catalog.extensions) {
+            $file = Join-Path (Get-Location) (Join-Path 'dist' $item.asset)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne $item.sha256) { throw "Package digest mismatch for $file" }
+            $file
+          }
+          gh release create $tag $assetPath $catalogPath $packages --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "PortBridge $tag" --notes-file $notesPath
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed. Existing releases are not overwritten.' }

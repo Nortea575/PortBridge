@@ -66,6 +66,20 @@ internal sealed partial class MainForm
             case "app.checkUpdate":
                 await CheckUpdates();
                 return null;
+            case "update.install":
+                await InstallUpdateAsync();
+                return null;
+            case "update.cancel":
+                CancelUpdate();
+                return null;
+            case "market.refresh":
+            case "market.install":
+            case "market.import":
+            case "market.remove":
+            case "market.cancel":
+            case "market.open":
+                await HandleMarketAsync(c);
+                return null;
             case "app.openUpdate":
                 if (updateLink is { Scheme: "https", Host: "github.com" })
                     OpenLink(updateLink.AbsoluteUri);

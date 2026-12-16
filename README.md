@@ -2,7 +2,7 @@
 
 PortBridge 是一款 Windows x64 桌面工具，把 SSH 终端、远程文件管理和本地端口转发放在同一个工作区。你可以同时连接多台服务器，也可以只用 SFTP 管理文件。
 
-[下载 Windows x64 安装包](https://github.com/Nortea575/PortBridge/releases/download/v1.1.0/PortBridge-1.1.0-Setup-x64.exe) · [全部版本](https://github.com/Nortea575/PortBridge/releases) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/Nortea575/PortBridge/issues)
+[下载 Windows x64 安装包](https://github.com/Nortea575/PortBridge/releases/latest) · [全部版本](https://github.com/Nortea575/PortBridge/releases) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/Nortea575/PortBridge/issues)
 
 ![左右两栏分别连接两台 SFTP 服务器，底部显示刚完成的复制任务](docs/screenshot.png)
 
@@ -13,10 +13,11 @@ PortBridge 是一款 Windows x64 桌面工具，把 SSH 终端、远程文件管
 - **文件管理**　支持 SFTP、FTP 和显式 FTPS。单栏浏览文件，双栏拖放复制，每个标签独立记录目录历史。
 - **服务器间传输**　可在本机和服务器、两台服务器或同一服务器的不同目录之间复制。支持跨协议中转、单向增量同步和可选的服务器直传。
 - **本地端口转发**　独立启停映射，在浏览器打开 HTTP 或 HTTPS 服务，也可以复制本机地址供数据库、VNC 等 TCP 客户端使用。
+- **可选的数据库客户端**　在应用设置中安装 **DB管理**，直接连接数据库或选择已启动的 TCP 转发。支持 MySQL、MariaDB、PostgreSQL、SQLite 和 SQL Server。
 
 ## 快速开始
 
-1. 下载并运行 `PortBridge-1.1.0-Setup-x64.exe`。安装包包含 .NET 运行环境，需要系统已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download)。安装包尚未进行代码签名。
+1. 在最新稳定版的附件中下载并运行名称以 `-Setup-x64.exe` 结尾的安装包。安装包包含 .NET 运行环境，需要系统已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download)。安装包尚未进行代码签名。
 2. 点击侧栏服务器旁的 **＋**，选择 **SSH / SFTP**、**FTP** 或 **显式 FTPS**，填写连接名称、主机地址、端口和用户名。SSH 支持密码或私钥文件认证。
 3. 保存后按需打开服务。首次使用 SSH 或 SFTP 时，请通过可信渠道核对服务器指纹。服务器指纹变化时，PortBridge 会拒绝连接。
 
@@ -51,13 +52,25 @@ PortBridge 是一款 Windows x64 桌面工具，把 SSH 终端、远程文件管
 
 ![传输队列显示服务器间复制的方向、速度、进度与剩余时间](docs/queue.png)
 
+## 使用 DB管理
+
+打开 **应用设置 → 拓展市场**，安装 **DB管理**。离线时也可以选择 **从本地安装**，直接选取发布页中的数据库拓展 ZIP 包，无需解压。拓展以当前 Windows 用户权限运行，请核对来源和文件校验值。
+
+![应用设置中的拓展市场和 DB管理安装入口](docs/market.png)
+
+安装后从侧栏打开 **DB管理**。SQLite 可以打开本机文件或新建数据库。连接网络数据库时，可填写地址，或在 **连接方式** 中选择已启动的 TCP 转发。使用转发时请保持对应的 SSH 会话在线。窗口一次连接一个数据库，切换前先断开。
+
+- 点击表名浏览数据和结构。具有可用主键的表支持逐行新增、修改和删除。视图、无主键表及含二进制主键的表只读。
+- 在 SQL 页按 **Ctrl + Enter** 执行选中的语句，未选中时执行全文。行数限制只影响结果展示。
+- 默认自动提交。需要审阅更改时，先点击 **开始事务**，完成后在顶部提交或回滚。请用这些按钮控制事务，数据库隐式提交的操作无法撤回。
+
 ## 升级、配置与认证
 
 - 从旧版升级前，请先从系统托盘退出 PortBridge，再运行安装包。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\PortBridge`，无需管理员权限。
 - 配置保存在 `%LOCALAPPDATA%\PortBridge\settings.v2.json`。首次启动且尚无新版配置时，会从同目录的 `settings.json` 迁移，保留原文件。卸载会保留配置目录。
 - 密码和私钥口令在连接时输入，不写入配置文件。导出文件不含私钥路径、口令和指纹信任记录，但包含服务器地址、用户名和端口映射，分享前请检查。
 - 普通 FTP 使用明文传输，建议优先使用 SFTP 或显式 FTPS。仅断开文件连接时，同一服务器的终端和转发会继续运行。
-- 在 **应用设置** 中可管理登录启动和更新检查。登录启动后程序进入托盘，不自动连接服务器。更新由用户手动下载和安装。
+- 在 **应用设置 → 通用** 中可管理登录启动和更新检查。登录启动后程序进入托盘，不自动连接服务器。从 1.2.0 起，发现新版时可在应用内下载，校验通过并确认后覆盖安装并重启。若发布包缺少校验信息，可从 GitHub 发布页手动下载。
 
 ## 从源码构建
 
@@ -68,11 +81,14 @@ PortBridge 是一款 Windows x64 桌面工具，把 SSH 终端、远程文件管
 dotnet run --project tests/PortBridge.Tests -c Release
 ```
 
-安装包输出到 `dist`。如果构建脚本未找到编译器，可通过 `-IsccPath` 指定 `ISCC.exe`。只想运行开发版时，先构建界面，再启动桌面程序。
+安装包、拓展 ZIP 和目录文件输出到 `dist`。拓展开发参见 [拓展接口](docs/extensions.md)。如果构建脚本未找到编译器，可通过 `-IsccPath` 指定 `ISCC.exe`。只想运行开发版时，先构建界面，再启动桌面程序。
 
 ```powershell
-npm.cmd --prefix ui ci
-npm.cmd --prefix ui run build
+Push-Location ui
+npm.cmd ci
+.\node_modules\.bin\vue-tsc.cmd --noEmit
+.\node_modules\.bin\vite.cmd build
+Pop-Location
 dotnet run --project src/PortBridge
 ```
 

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "db",
+  "name": "DB管理",
+  "version": "1.0.0",
+  "minHostVersion": "1.2.0",
+  "description": "连接 MySQL / MariaDB、PostgreSQL、SQLite 和 SQL Server，浏览表和视图，编辑数据，执行 SQL 并管理事务。",
+  "entry": "worker/PortBridge.Database.exe"
+}

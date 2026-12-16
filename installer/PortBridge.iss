@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.2.0"
 #endif
 #ifndef NumericVersion
   #define NumericVersion AppVersion
@@ -64,16 +64,68 @@ Name: "{autoprograms}\PortBridge"; Filename: "{app}\PortBridge.exe"; WorkingDir:
 Name: "{autodesktop}\PortBridge"; Filename: "{app}\PortBridge.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\PortBridge.exe"; Description: "启动 PortBridge"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{app}\PortBridge.exe"; Parameters: "--after-update={param:PORTBRIDGEUPDATE|}"; WorkingDir: "{app}"; Flags: nowait; Check: IsAppUpdate
+Filename: "{app}\PortBridge.exe"; Description: "启动 PortBridge"; Flags: postinstall nowait skipifsilent unchecked; Check: not IsAppUpdate
 
 [Code]
 const
+  Synchronize = $00100000;
+  WaitTimeout = 258;
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunValueName = 'PortBridge';
   WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 
 var
-  StartupTaskInitialized: Boolean;
+  StartupTaskInitialized, AppUpdate: Boolean;
+
+function IsAppUpdate: Boolean;
+begin
+  Result := AppUpdate;
+end;
+
+function OpenProcess(Access: Cardinal; Inherit: Boolean; ProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function WaitForAppExit(const Token: String): Boolean;
+var
+  Parent, Aborted: THandle;
+  I, ProcessId: Integer;
+  State: Cardinal;
+begin
+  Result := False;
+  ProcessId := StrToIntDef(ExpandConstant('{param:PORTBRIDGEPID|0}'), 0);
+  if (Length(Token) <> 32) or (ProcessId <= 0) then Exit;
+  Aborted := OpenEvent(Synchronize, False, 'Local\PortBridge.Update.Abort.' + Token);
+  if Aborted = 0 then Exit;
+  try
+    Parent := OpenProcess(Synchronize, False, ProcessId);
+    if Parent = 0 then Exit;
+    try
+      CreateMutex('Local\PortBridge.Update.Ready.' + Token);
+      for I := 1 to 1200 do
+      begin
+        State := WaitForSingleObject(Parent, 100);
+        if WaitForSingleObject(Aborted, 0) <> WaitTimeout then Exit;
+        if State <> WaitTimeout then
+        begin
+          Result := State = 0;
+          Exit;
+        end;
+      end;
+      MsgBox('等待 PortBridge 退出超时，已取消安装。', mbError, MB_OK);
+    finally
+      CloseHandle(Parent);
+    end;
+  finally
+    CloseHandle(Aborted);
+  end;
+end;
 
 function HasWebViewRuntime(Root: HKEY): Boolean;
 var
@@ -85,6 +137,8 @@ begin
 end;
 
 function InitializeSetup: Boolean;
+var
+  Token: String;
 begin
   Result := HasWebViewRuntime(HKCU) or HasWebViewRuntime(HKLM32);
   if not Result then
@@ -93,6 +147,9 @@ begin
       '离线安装时，请在联网设备上从以下页面下载 Evergreen Standalone Installer (x64)，复制到本机后运行。' + #13#10 +
       'https://developer.microsoft.com/microsoft-edge/webview2/#download',
       mbCriticalError, MB_OK, IDOK);
+  Token := ExpandConstant('{param:PORTBRIDGEUPDATE|}');
+  AppUpdate := Token <> '';
+  if Result and AppUpdate then Result := WaitForAppExit(Token);
 end;
 
 function HasExplicitTaskSelection: Boolean;
@@ -117,7 +174,7 @@ procedure CurPageChanged(CurPageID: Integer);
 var
   StartupCommand: string;
 begin
-  if (CurPageID = wpSelectTasks) and not StartupTaskInitialized then
+  if (CurPageID = wpSelectTasks) and not AppUpdate and not StartupTaskInitialized then
   begin
     StartupTaskInitialized := True;
     if not HasExplicitTaskSelection then
@@ -133,7 +190,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if (CurStep = ssPostInstall) and not AppUpdate then
   begin
     if WizardIsTaskSelected('startup') then
       RegWriteStringValue(HKCU, RunKey, RunValueName,

@@ -9,7 +9,7 @@ namespace PortBridge;
 internal sealed partial class MainForm : Form
 {
     internal const string UiUrl = "https://portbridge.local/index.html";
-    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
+    internal static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
     private static readonly Version Version = typeof(MainForm).Assembly.GetName().Version!;
     private static readonly string BuildName = typeof(MainForm).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
@@ -39,6 +39,7 @@ internal sealed partial class MainForm : Form
         startup = startupManager ?? new WindowsStartupManager();
         config.StartWithWindows = startup.IsEnabled;
         updates = updateService ?? new UpdateCheckService();
+        extensions = new ExtensionStore(store.DirectoryPath, Version);
         this.startInTray = startInTray;
         checkOnStart = allowStartupUpdateCheck && config.CheckUpdatesOnStartup;
         Text = Program.WindowTitle;
@@ -87,30 +88,12 @@ internal sealed partial class MainForm : Form
             await Browser.EnsureCoreWebView2Async(env);
             if (quitting) return;
             var web = Browser.CoreWebView2;
-            web.SetVirtualHostNameToFolderMapping("portbridge.local", folder, CoreWebView2HostResourceAccessKind.Deny);
-            web.Settings.AreBrowserAcceleratorKeysEnabled = false;
-            web.Settings.AreDefaultContextMenusEnabled = false;
-            web.Settings.AreHostObjectsAllowed = false;
-            web.Settings.AreDevToolsEnabled = false;
-            web.Settings.IsGeneralAutofillEnabled = false;
-            web.Settings.IsPasswordAutosaveEnabled = false;
-            web.Settings.IsZoomControlEnabled = false;
-            web.Settings.IsStatusBarEnabled = false;
-            web.NavigationStarting += (_, args) => args.Cancel = args.Uri != UiUrl || ready;
-            web.FrameNavigationStarting += (_, args) => args.Cancel = true;
-            web.NewWindowRequested += (_, args) => args.Handled = true;
-            web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
-            web.DownloadStarting += (_, args) => args.Cancel = true;
-            web.WebMessageReceived += (_, args) =>
-            {
-                if (!IsTrustedOrigin(args.Source) || !IsTrustedOrigin(web.Source)) return;
-                var json = args.WebMessageAsJson;
-                BeginInvoke(() => Receive(json));
-            };
-            web.Navigate(UiUrl);
+            LoadView(web, folder, UiUrl, Receive);
+            _ = CleanupUpdateAsync();
             monitor.Start();
             if (checkOnStart) await CheckUpdates();
         }
+        catch (OperationCanceledException) when (quitting) { return; }
         catch (Exception ex)
         {
             Loaded.TrySetException(ex);
@@ -122,6 +105,37 @@ internal sealed partial class MainForm : Form
     }
 
     internal static bool IsTrustedOrigin(string source) => string.Equals(source, UiUrl, StringComparison.Ordinal);
+
+    internal static void LoadView(CoreWebView2 web, string folder, string url, Action<string> receive)
+    {
+        web.SetVirtualHostNameToFolderMapping(new Uri(url).Host, folder, CoreWebView2HostResourceAccessKind.Deny);
+        web.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        web.Settings.AreDefaultContextMenusEnabled = false;
+        web.Settings.AreHostObjectsAllowed = false;
+        web.Settings.AreDevToolsEnabled = false;
+        web.Settings.IsGeneralAutofillEnabled = false;
+        web.Settings.IsPasswordAutosaveEnabled = false;
+        web.Settings.IsZoomControlEnabled = false;
+        web.Settings.IsStatusBarEnabled = false;
+        var loaded = false;
+        web.NavigationStarting += (_, args) =>
+        {
+            args.Cancel = loaded || args.Uri != url;
+            if (!args.Cancel) loaded = true;
+        };
+        web.FrameNavigationStarting += (_, args) => args.Cancel = true;
+        web.NewWindowRequested += (_, args) => args.Handled = true;
+        web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
+        web.DownloadStarting += (_, args) => args.Cancel = true;
+        var ui = SynchronizationContext.Current!;
+        web.WebMessageReceived += (_, args) =>
+        {
+            if (args.Source != url || web.Source != url) return;
+            var json = args.WebMessageAsJson;
+            ui.Post(_ => receive(json), null);
+        };
+        web.Navigate(url);
+    }
 
     private void Send(object message)
     {
@@ -137,6 +151,7 @@ internal sealed partial class MainForm : Form
         }),
         config.SelectedId, config.Theme, dark, config.StartWithWindows, config.CheckUpdatesOnStartup,
         version = BuildName, updateMessage, updateAvailable = updateLink != null, checking,
+        update = UpdateSnapshot(), market = MarketSnapshot(),
         connections = servers.ToDictionary(pair => pair.Key, pair => pair.Value.Snapshot())
     };
 
@@ -149,8 +164,9 @@ internal sealed partial class MainForm : Form
 
     private async Task CheckUpdates()
     {
-        if (checking) return;
+        if (checking || UpdateBusy) return;
         checking = true;
+        latestUpdate = null;
         updateLink = null;
         updateMessage = "正在检查更新…";
         Publish();
@@ -158,7 +174,8 @@ internal sealed partial class MainForm : Form
         if (quitting) return;
         checking = false;
         updateMessage = result.Message;
-        updateLink = result.Status == UpdateCheckStatus.UpdateAvailable ? result.UpdateUri : null;
+        latestUpdate = result.Status == UpdateCheckStatus.UpdateAvailable ? result.Release : null;
+        updateLink = latestUpdate?.ReleasePage;
         Publish();
     }
 
@@ -192,7 +209,7 @@ internal sealed partial class MainForm : Form
 
     internal Func<string, bool> Confirm;
 
-    private async Task Disconnect(ServerRuntime[] targets, bool all = false, bool exit = false)
+    private async Task Disconnect(ServerRuntime[] targets, bool all = false, bool exit = false, Func<Task>? beforeDisconnect = null)
     {
         var impacted = targets.Where(s => s.InUse && (all || s.ActiveWork)).ToArray();
         var pending = exit && transfers.HasPending;
@@ -206,6 +223,9 @@ internal sealed partial class MainForm : Form
         }
         if (exit)
         {
+            if (beforeDisconnect != null) await beforeDisconnect();
+            else await CancelUpdateAsync();
+            await StopExtensionsAsync();
             comparing?.Cancel();
             pendingPreview = null;
             await transfers.StopAsync();
@@ -214,18 +234,23 @@ internal sealed partial class MainForm : Form
         await Task.WhenAll(targets.Select(s => s.DisconnectAsync()));
     }
 
-    internal async Task ExitApp()
+    internal Task ExitApp() => ExitCoreAsync(null);
+    private Task ExitForUpdateAsync(Func<Task> beforeDisconnect) => ExitCoreAsync(beforeDisconnect);
+
+    private async Task ExitCoreAsync(Func<Task>? beforeDisconnect)
     {
-        if (closing) return;
-        if (dirty && !Confirm("编辑内容尚未保存。确定放弃修改并退出？\n选择取消可以返回工作区保存。"))
+        if (closing) throw new OperationCanceledException();
+        if ((dirty && !Confirm("编辑内容尚未保存。确定放弃修改并退出？\n选择取消可以返回工作区保存。")) ||
+            extensionWindows.Values.Any(window => !window.CanClose()))
         {
             RestoreWindow();
+            if (beforeDisconnect != null) throw new OperationCanceledException();
             return;
         }
         closing = true;
         try
         {
-            await Disconnect(servers.Values.Where(s => s.InUse).ToArray(), true, exit: true);
+            await Disconnect(servers.Values.Where(s => s.InUse).ToArray(), true, exit: true, beforeDisconnect);
             quitting = true;
             Close();
         }
@@ -257,7 +282,7 @@ internal sealed partial class MainForm : Form
     }
 
     [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
+    internal static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
 
     private void ApplyTheme()
     {
@@ -274,6 +299,7 @@ internal sealed partial class MainForm : Form
         trayMenu.ForeColor = dark ? Color.WhiteSmoke : Color.FromArgb(25, 27, 21);
         trayMenu.Renderer = new MenuRenderer(dark);
         foreach (var prompt in OwnedForms.OfType<ConnectPrompt>()) prompt.ApplyTheme(dark);
+        foreach (var window in extensionWindows.Values) window.ApplyTheme(dark);
     }
 
     protected override void WndProc(ref Message m)
@@ -290,6 +316,7 @@ internal sealed partial class MainForm : Form
         {
             quitting = true;
             lifetime.Cancel();
+            foreach (var window in extensionWindows.Values.ToArray()) window.Dispose();
             monitor.Dispose();
             tray?.Dispose();
             trayMenu.Dispose();

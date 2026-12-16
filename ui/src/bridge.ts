@@ -41,6 +41,21 @@ export interface Connection {
   busy: boolean
 }
 
+export interface MarketItem {
+  id: string
+  name: string
+  description: string
+  version: string
+  minHostVersion: string
+  installed: string
+  available: boolean
+  compatible: boolean
+  canOpen: boolean
+  running: boolean
+  upgrade: boolean
+  size: number
+}
+
 export interface State {
   profiles: Profile[]
   selectedId: string
@@ -52,6 +67,14 @@ export interface State {
   updateMessage: string
   updateAvailable: boolean
   checking: boolean
+  update: {
+    version: string, size: number, received: number, canInstall: boolean, busy: boolean, canCancel: boolean
+    phase: 'idle' | 'downloading' | 'confirming' | 'installing'
+  }
+  market: {
+    message: string, error: boolean, tag: string, warnings: string[]
+    action: string, target: string, received: number, size: number, items: MarketItem[]
+  }
   connections: Record<string, Connection>
 }
 

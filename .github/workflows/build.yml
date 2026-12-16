@@ -34,11 +34,16 @@ jobs:
           "ISCC_PATH=$(Join-Path $installDir 'ISCC.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Package
         shell: pwsh
-        run: ./build.ps1 -IsccPath $env:ISCC_PATH
+        run: ./build.ps1 -IsccPath $env:ISCC_PATH -PreserveStaging
       - name: Validate
         run: dotnet run --project tests/PortBridge.Tests -c Release
+      - name: Test packaged DB client
+        run: dotnet run --project tests/Database.Tests -c Release -- (Resolve-Path dist/setup-staging/extensions/db/worker/PortBridge.Database.exe).Path
       - uses: actions/upload-artifact@v4
         with:
           name: PortBridge-Setup-x64
-          path: dist/PortBridge-*-Setup-x64.exe
+          path: |
+            dist/PortBridge-*-Setup-x64.exe
+            dist/PortBridge-extensions.json
+            dist/PortBridge-*-win-x64.zip
           if-no-files-found: error

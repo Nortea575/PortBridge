@@ -28,6 +28,8 @@ internal static class Program
             ModelTests();
             StartupManagerTests();
             UpdateServiceTests().GetAwaiter().GetResult();
+            UpdateTests.RunAsync().GetAwaiter().GetResult();
+            ExtensionTests.Run();
             SessionTests.Run().GetAwaiter().GetResult();
             FileTests.Run().GetAwaiter().GetResult();
             SyncTests.RunAsync().GetAwaiter().GetResult();
@@ -42,9 +44,11 @@ internal static class Program
             else if (args is ["--direct", var direct]) DirectTests.RunAsync(direct).GetAwaiter().GetResult();
             else if (args is ["--desktop", var fixture, var output])
                 DesktopTests.Run(fixture, output);
+            else if (args is ["--market", var dist, var captures, ..] && args.Length <= 4)
+                DesktopTests.RunMarket(dist, captures, args.ElementAtOrDefault(3));
             else if (args is ["--workspace", var first, var second, var screenshots])
                 DesktopTests.Run(first, screenshots, second);
-            else if (args.Length > 0) throw new ArgumentException("Use --integration <fixture.json>, --direct <fixture.json>, --desktop <fixture.json> <output> or --workspace <first.json> <second.json> <output>");
+            else if (args.Length > 0) throw new ArgumentException("Use --integration <fixture.json>, --direct <fixture.json>, --desktop <fixture.json> <output>, --market <dist> <output> [fixture.json] or --workspace <first.json> <second.json> <output>");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

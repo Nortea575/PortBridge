@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { Database, Puzzle } from '@lucide/vue'
 import { ArrowRightLeft, Cable, ChevronDown, CircleAlert, CircleCheck, CloudDownload, Download, Ellipsis, FileInput, Folder, FolderOpen, ListOrdered, Monitor, Moon, PanelLeft, PanelRight, Pencil, Plus, Power, Search, Settings2, Sun, Terminal, Unplug, X } from '@lucide/vue'
 import { state, current, active, address, connection, notice, online, perform, report, request, start, prompt, activeTransfers } from './bridge'
 import type { Page, Profile, Theme } from './bridge'
@@ -129,10 +130,15 @@ onMounted(() => start().catch(e => { startupError.value = e.message }))
         PortBridge
         <button class="icon small mobile-only end" aria-label="关闭侧栏" @click="menuOpen=false"><X/></button>
       </div>
-      <nav class="side-tools" aria-label="文件与传输">
+      <nav class="side-tools" aria-label="文件、传输与拓展">
         <button class="plain" :class="{selected:page==='files'}" aria-label="文件管理" @click="openPage('files')"><FolderOpen/>文件管理</button>
         <button class="plain" :class="{selected:page==='queue'}" aria-label="全局传输队列" @click="openPage('queue')">
           <ListOrdered/>传输队列<span v-if="activeTransfers.length" class="end">{{ activeTransfers.length }}</span>
+        </button>
+        <button v-for="item in state.market.items.filter(i=>i.canOpen)" :key="item.id" class="plain"
+          :aria-label="item.name" @click="menuOpen=false; perform('market.open', undefined, {id:item.id})">
+          <component :is="item.id==='db' ? Database : Puzzle"/><strong class="cut">{{ item.name }}</strong>
+          <span v-if="item.running" class="end">已打开</span>
         </button>
       </nav>
       <label class="search row">
