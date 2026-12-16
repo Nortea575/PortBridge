@@ -27,7 +27,27 @@ from pyftpdlib.servers import FTPServer
 ADDRESS = "127.0.0.1"
 
 
+async def command(process, text):
+    if text.startswith("exit "):
+        process.stdout.write("out\n")
+        process.stderr.write("err\n")
+        process.exit(int(text[5:]))
+    elif text == "utf8":
+        process.stdout.write("中文输出\n")
+        process.exit(0)
+    elif text.startswith("sleep "):
+        await asyncio.sleep(float(text[6:]))
+        process.stdout.write("awake\n")
+        process.exit(0)
+    else:
+        process.stdout.write(text + "\n")
+        process.exit(0)
+
+
 async def terminal(process):
+    if process.command is not None:
+        await command(process, process.command)
+        return
     process.stdout.write("ready\r\n$ ")
     line = ""
     while True:

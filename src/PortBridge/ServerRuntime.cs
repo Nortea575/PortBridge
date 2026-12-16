@@ -12,10 +12,14 @@ internal sealed class ServerRuntime(ServerProfile profile, Action<object> send, 
     private string sshState = "offline", fileState = "offline";
     private TaskCompletionSource? forwarding, closing, fileClosing;
     private string[] startingRuleIds = [];
+    private SshCredential? sshCredential;
     public Dictionary<string, string> RuleErrors { get; } = new();
     public ServerProfile Profile => profile;
     public TunnelSession? Ssh { get; private set; }
     public FileSession? Files { get; private set; }
+    public string SshState => sshState;
+    public TunnelSession? ActiveSsh => closing == null && sshState == "online" && Ssh?.IsConnected == true ? Ssh : null;
+    public string SshSessionId => ActiveSsh?.Id ?? "";
     public bool InUse => Ssh != null || Files != null || closing != null;
     public bool Online => sshState == "online" || fileState == "online";
     public bool Busy => closing != null || forwarding != null || fileClosing != null;
@@ -37,6 +41,24 @@ internal sealed class ServerRuntime(ServerProfile profile, Action<object> send, 
         closing == null && fileState == "online" && Files?.SessionId == id && Files.IsConnected
             ? Files : throw new InvalidOperationException("文件会话已结束，请重新连接。");
 
+    // Only available while the SSH session that produced it is still online. Never serialized or logged.
+    public bool TryGetSshCredential(out string auth, out string secret, out string keyPath)
+    {
+        if (ActiveSsh != null && sshCredential is { } credential)
+        {
+            auth = credential.Auth;
+            secret = credential.Secret;
+            keyPath = credential.KeyPath;
+            return true;
+        }
+        auth = secret = keyPath = "";
+        return false;
+    }
+
+    public void ClearSshCredential() => sshCredential = null;
+
+    private sealed record SshCredential(string Auth, string Secret, string KeyPath);
+
     public async Task<string> ConnectAsync(bool files,
         Func<ServerProfile, bool, CancellationToken, Task<string>> authenticate,
         Func<ServerProfile, string, string, CancellationToken, bool> verify)
@@ -54,6 +76,8 @@ internal sealed class ServerRuntime(ServerProfile profile, Action<object> send, 
         var channel = files ? profile.Kind switch { "ftp" => "FTP", "ftps" => "FTPS", _ => "SFTP" } : "SSH";
         var token = stop.Token;
         bool Trust(string endpoint, string fingerprint) => !token.IsCancellationRequested && verify(profile, endpoint, fingerprint, token);
+        var auth = profile.Auth;
+        var keyPath = auth == "key" ? profile.KeyPath : "";
         try
         {
             if (files)
@@ -64,6 +88,7 @@ internal sealed class ServerRuntime(ServerProfile profile, Action<object> send, 
             else
             {
                 sshState = "connecting";
+                sshCredential = null;
                 var client = Ssh = new TunnelSession();
                 client.Error += message => ui.Post(_ => { if (Ssh == client) Log(message); }, null);
                 client.TerminalOutput = (terminal, bytes) => WriteOutput(client, terminal, bytes);
@@ -87,6 +112,7 @@ internal sealed class ServerRuntime(ServerProfile profile, Action<object> send, 
             {
                 await Task.Run(() => Ssh!.ConnectAsync(profile, secret, Trust, token), token);
                 sshState = "online";
+                sshCredential = new SshCredential(auth, secret, keyPath);
             }
             token.ThrowIfCancellationRequested();
             Log($"{channel} 已连接 · {profile.User}@{profile.Host}:{profile.Port}");
@@ -175,6 +201,7 @@ internal sealed class ServerRuntime(ServerProfile profile, Action<object> send, 
     private async Task DropSsh(string status)
     {
         var client = Ssh;
+        sshCredential = null;
         RuleErrors.Clear();
         sshState = status;
         Ssh = null;

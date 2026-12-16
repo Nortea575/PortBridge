@@ -248,6 +248,7 @@ internal sealed partial class MainForm : Form
             return;
         }
         closing = true;
+        _ = extensionShutdown.CancelAsync();
         try
         {
             await Disconnect(servers.Values.Where(s => s.InUse).ToArray(), true, exit: true, beforeDisconnect);
@@ -316,12 +317,15 @@ internal sealed partial class MainForm : Form
         {
             quitting = true;
             lifetime.Cancel();
+            extensionShutdown.Cancel();
+            foreach (var server in servers.Values) server.ClearSshCredential();
             foreach (var window in extensionWindows.Values.ToArray()) window.Dispose();
             monitor.Dispose();
             tray?.Dispose();
             trayMenu.Dispose();
             updates?.Dispose();
             lifetime.Dispose();
+            extensionShutdown.Dispose();
         }
         base.Dispose(disposing);
     }

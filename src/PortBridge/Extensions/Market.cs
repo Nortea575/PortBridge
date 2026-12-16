@@ -203,7 +203,7 @@ internal sealed partial class MainForm
             forwards = servers.Values.SelectMany(s => s.Profile.Rules
                 .Where(r => r.Protocol == "tcp" && s.Ssh?.IsForwarding(r.Id) == true)
                 .Select(r => new { name = $"{s.Profile.Name} · {r.Name}", host = "127.0.0.1", port = r.LocalPort })).ToArray()
-        }, () => closing, message => Confirm(message));
+        }, () => closing, message => Confirm(message), HandleExtensionHostAsync);
         extensionWindows.Add(manifest.Id, window);
         window.FormClosed += (_, _) => { extensionWindows.Remove(manifest.Id); Publish(); };
         window.ApplyTheme(dark);

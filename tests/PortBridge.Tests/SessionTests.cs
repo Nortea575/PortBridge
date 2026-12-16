@@ -163,6 +163,28 @@ internal static class SessionTests
         Check(first.Id != second.Id && first.IsConnected && second.IsConnected, "Login required active port rules.");
         Check(first.ActiveRuleIds.Length == 0 && second.ActiveRuleIds.Length == 0, "Unexpected listener at login.");
 
+        var exec = await first.ExecuteAsync("exit 7", TimeSpan.FromSeconds(5), CancellationToken.None);
+        Check(exec is { ExitStatus: 7, Stdout: "out\n", Stderr: "err\n" }, "SSH exec did not return the exit code, stdout and stderr.");
+        var utf8 = await first.ExecuteAsync("utf8", TimeSpan.FromSeconds(5), CancellationToken.None);
+        Check(utf8.ExitStatus == 0 && utf8.Stdout == "中文输出\n" && utf8.Stderr == "", "SSH exec corrupted UTF-8 output.");
+        var echo = await first.ExecuteAsync("  spaced  ", TimeSpan.FromSeconds(5), CancellationToken.None);
+        Check(echo.ExitStatus == 0 && echo.Stdout == "  spaced  \n" && echo.Stderr == "", "SSH exec altered the command text.");
+        try
+        {
+            await first.ExecuteAsync("sleep 5", TimeSpan.FromMilliseconds(150), CancellationToken.None);
+            throw new Exception("SSH exec timeout was not reported.");
+        }
+        catch (TimeoutException error) { Check(error.Message == "SSH 命令执行超时（150 ms）。", "SSH exec timeout message changed: " + error.Message); }
+        using (var cancel = new CancellationTokenSource(150))
+        {
+            try
+            {
+                await first.ExecuteAsync("sleep 5", TimeSpan.FromSeconds(5), cancel.Token);
+                throw new Exception("SSH exec cancellation was not reported.");
+            }
+            catch (OperationCanceledException error) { Check(cancel.IsCancellationRequested, "SSH exec cancelled without the caller's token: " + error.Message); }
+        }
+
         var ids = new[] { "A1", "A2", "B1", "B2" };
         var output = ids.ToDictionary(id => id, _ => Channel.CreateUnbounded<byte[]>());
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -274,5 +296,45 @@ internal static class SessionTests
         Check(second.IsConnected && second.TerminalIds.Length == 2 && await http.GetStringAsync(bPort.BrowserUrl()) == "PORTBRIDGE_OK",
             "Disconnecting A interrupted B.");
         Check(errors.IsEmpty, string.Join(Environment.NewLine, errors));
+        // Host API credential lifecycle, on its own SSH connections after the existing session checks.
+        var previousContext = SynchronizationContext.Current;
+        ServerRuntime runtime;
+        SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+        try { runtime = new ServerRuntime(a, _ => { }, () => { }, new TransferCoordinator()); }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+        var runtimeId = await runtime.ConnectAsync(false, (_, _, _) => Task.FromResult(password), (_, _, _, _) => true);
+        Check(runtime.SshState == "online" && runtime.SshSessionId == runtimeId && runtime.ActiveSsh?.Id == runtimeId,
+            "Host API did not expose the online SSH session.");
+        Check(runtime.TryGetSshCredential(out var auth, out var secret, out var keyPath) && auth == "password" && secret == password && keyPath == "",
+            "Host API did not retain the password used for the session.");
+        a.Auth = "key"; a.KeyPath = "edited-after-connect.key";
+        Check(runtime.TryGetSshCredential(out auth, out secret, out keyPath) && auth == "password" && secret == password && keyPath == "",
+            "Host API credential followed a later profile edit.");
+        a.Auth = "password"; a.KeyPath = "";
+        await runtime.DisconnectAsync();
+        Check(runtime.SshState == "offline" && runtime.SshSessionId == "" && runtime.ActiveSsh == null && !runtime.TryGetSshCredential(out _, out _, out _),
+            "Host API credentials survived disconnect.");
+        ServerRuntime keyRuntime;
+        SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+        try { keyRuntime = new ServerRuntime(b, _ => { }, () => { }, new TransferCoordinator()); }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+        await keyRuntime.ConnectAsync(false, (_, _, _) => Task.FromResult(""), (_, _, _, _) => true);
+        Check(keyRuntime.TryGetSshCredential(out auth, out secret, out keyPath) && auth == "key" && secret == "" && keyPath == b.KeyPath,
+            "Host API did not retain the key path and empty passphrase.");
+        await keyRuntime.DisconnectAsync();
+        Check(!keyRuntime.TryGetSshCredential(out _, out _, out _), "Host API key credential survived disconnect.");
+        var rejected = new ServerProfile { Name = "Rejected", Host = a.Host, Port = a.Port, User = a.User };
+        ServerRuntime rejectedRuntime;
+        SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+        try { rejectedRuntime = new ServerRuntime(rejected, _ => { }, () => { }, new TransferCoordinator()); }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+        try
+        {
+            await rejectedRuntime.ConnectAsync(false, (_, _, _) => Task.FromResult("definitely-not-the-password"), (_, _, _, _) => true);
+            throw new Exception("Rejected password connected.");
+        }
+        catch (Renci.SshNet.Common.SshAuthenticationException) { }
+        Check(rejectedRuntime.SshState == "failed" && rejectedRuntime.SshSessionId == "" && !rejectedRuntime.TryGetSshCredential(out _, out _, out _),
+            "Host API kept credentials after a failed connection.");
     }
 }

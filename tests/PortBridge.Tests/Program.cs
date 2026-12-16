@@ -30,6 +30,7 @@ internal static class Program
             UpdateServiceTests().GetAwaiter().GetResult();
             UpdateTests.RunAsync().GetAwaiter().GetResult();
             ExtensionTests.Run();
+            ExtensionHostTests.Run();
             SessionTests.Run().GetAwaiter().GetResult();
             FileTests.Run().GetAwaiter().GetResult();
             SyncTests.RunAsync().GetAwaiter().GetResult();

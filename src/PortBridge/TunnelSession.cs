@@ -1,5 +1,7 @@
 using System.Net.Sockets;
+using System.Text;
 using Renci.SshNet;
+using Renci.SshNet.Common;
 
 namespace PortBridge;
 
@@ -175,6 +177,23 @@ public sealed class TunnelSession : IDisposable
         return terminal.WriteAsync(input);
     }
 
+    public async Task<SshCommandResult> ExecuteAsync(string command, TimeSpan timeout, CancellationToken token)
+    {
+        SshClient ssh;
+        lock (gate) ssh = Connected;
+        using var cmd = ssh.CreateCommand(command, Encoding.UTF8);
+        cmd.CommandTimeout = timeout;
+        try
+        {
+            await cmd.ExecuteAsync(token).ConfigureAwait(false);
+        }
+        catch (SshOperationTimeoutException error)
+        {
+            throw new TimeoutException($"SSH 命令执行超时（{(long)timeout.TotalMilliseconds} ms）。", error);
+        }
+        return new(cmd.ExitStatus ?? -1, cmd.Result, cmd.Error);
+    }
+
     public void ResizeTerminal(string terminalId, int columns, int rows)
     {
         TerminalChannel? terminal;
@@ -206,3 +225,5 @@ public sealed class TunnelSession : IDisposable
         }
     }
 }
+
+public sealed record SshCommandResult(int ExitStatus, string Stdout, string Stderr);

@@ -12,6 +12,7 @@ internal sealed class ExtensionWindow : Form
     private readonly Func<object> context;
     private readonly Func<bool> closing;
     private readonly Func<string, bool> confirm;
+    private readonly Func<string, JsonElement, Task<object?>> hostCommand;
     private readonly SemaphoreSlim writer = new(1);
     private readonly string url;
     private Process? worker;
@@ -20,11 +21,13 @@ internal sealed class ExtensionWindow : Form
     private Task? stopping;
 
     internal ExtensionWindow(ExtensionManifest manifest, string path, string dataDirectory, Icon icon,
-        Func<object> context, Func<bool> closing, Func<string, bool> confirm)
+        Func<object> context, Func<bool> closing, Func<string, bool> confirm,
+        Func<string, JsonElement, Task<object?>> hostCommand)
     {
         this.context = context;
         this.closing = closing;
         this.confirm = confirm;
+        this.hostCommand = hostCommand;
         url = $"https://{manifest.Id}.portbridge-extension.local/index.html";
         Text = $"{manifest.Name} · PortBridge";
         Icon = icon;
@@ -113,7 +116,10 @@ internal sealed class ExtensionWindow : Form
                     break;
                 default:
                     if (command.Action.StartsWith("host.", StringComparison.Ordinal))
-                        throw new InvalidDataException("不支持此宿主命令。");
+                    {
+                        result = await hostCommand(command.Action, command.Data);
+                        break;
+                    }
                     await writer.WaitAsync();
                     try
                     {
