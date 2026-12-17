@@ -14,7 +14,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - name: Test Status collector
+        run: node --test extensions/status/tests/metrics.test.ts extensions/status/tests/live.test.ts
   release:
+    needs: status
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

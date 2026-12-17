@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"status","name":"Status","version":"1.0.0","minHostVersion":"1.3.0","description":"实时查看 Linux 服务器的 CPU 使用率、内存与根分区用量，以及主出口网卡的收发速率。","entry":"worker/PortBridge.Status.exe"}

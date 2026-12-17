@@ -1,0 +1,11 @@
+{
+  "extends": "../../../ui/tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "paths": {
+      "vue": ["../../../ui/node_modules/vue"],
+      "@lucide/vue": ["../../../ui/node_modules/@lucide/vue"]
+    }
+  },
+  "include": ["*.ts", "*.vue", "../../../ui/node_modules/vite/client.d.ts"]
+}
