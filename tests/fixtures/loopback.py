@@ -95,6 +95,18 @@ async def http(reader, writer):
 
 
 class IsolatedSftp(asyncssh.SFTPServer):
+    async def scandir(self, path):
+        mixed = path.rstrip(b"/") == "/兼容性".encode()
+        if mixed:
+            # A Unix filename which cannot be created on the Windows fixture host.
+            yield asyncssh.SFTPName(filename=b"bad\\name.txt",
+                                    attrs=asyncssh.SFTPAttrs(permissions=0o100644, size=1))
+        async for item in super().scandir(path):
+            if mixed and item.filename == "正常.txt".encode():
+                item.attrs.permissions = 0o100640
+                item.attrs.uid, item.attrs.gid = 1001, 1000
+            yield item
+
     async def read(self, file_obj, offset, size):
         if Path(os.fsdecode(file_obj.name)).name == "慢速传输.bin":
             await asyncio.sleep(0.08)
@@ -117,6 +129,8 @@ async def serve(info, folder):
     root.mkdir()
     (root / "网站资源").mkdir()
     (root / "数据").mkdir()
+    (root / "兼容性").mkdir()
+    (root / "兼容性" / "正常.txt").write_bytes(b"ok")
     (root / "网站资源" / "index.html").write_text("<h1>PortBridge</h1>", encoding="utf-8")
     (root / "数据" / "访问记录.csv").write_text("来源,状态\n127.0.0.1,200\n", encoding="utf-8")
     (root / "连接验证.txt").write_text("PortBridge", encoding="utf-8")

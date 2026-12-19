@@ -8,6 +8,7 @@ export interface Pane {
   list: Listing
   selected: Set<string>
   pending: boolean
+  unavailable?: boolean
 }
 export interface Pair {
   id: string
@@ -25,7 +26,7 @@ export interface Location {
 export function createPane(profileId:string):Pane {
   return { id:crypto.randomUUID(), profileId, list:{path:'', parent:null, entries:[]}, selected:new Set(), pending:false }
 }
-export function createPair(left:string, right:string, dual=true):Pair {
+export function createPair(left='', right='', dual=false):Pair {
   return { id:crypto.randomUUID(), panes:[createPane(left), createPane(right)], dual, side:0 }
 }
 export const fileProtocol = (p:Profile) => p.kind==='ssh' ? 'SFTP' : protocols[p.kind]
@@ -38,7 +39,7 @@ export function location(pane:Pane):Location {
   return {
     endpoint:{profileId:pane.profileId, sessionId:session(pane)},
     profile:profileFor(pane), path:pane.list.path,
-    entries:pane.list.entries.filter(entry=>pane.selected.has(entry.path)),
+    entries:pane.list.entries.filter(entry=>!entry.error && pane.selected.has(entry.path)),
   }
 }
 export function connectFiles(id:string) {

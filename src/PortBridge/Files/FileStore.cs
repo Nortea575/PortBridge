@@ -1,29 +1,70 @@
 namespace PortBridge;
 
 // A browsing connection and a transfer connection use the same path and entry rules.
-internal sealed class FileStore(IRemoteDrive? drive)
+internal sealed class FileStore(IRemoteDrive? drive, string? downloadPath = null)
 {
     public bool Remote => drive != null;
     public StringComparer Names => Remote ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
-    public async Task<List<FileEntry>> ListAsync(string path, CancellationToken ct)
+    public async Task<List<FileEntry>> ListAsync(string path, CancellationToken ct, bool forDisplay = false)
     {
-        if (drive != null) return await drive.ListAsync(path, ct);
+        if (drive != null) return await drive.ListAsync(path, ct, forDisplay);
         var entries = new List<FileEntry>();
         foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
-            var link = item.Attributes.HasFlag(FileAttributes.ReparsePoint);
-            entries.Add(new FileEntry(item.Name, item.FullName, item is DirectoryInfo, link,
-                item is FileInfo file && !link ? file.Length : 0, item.LastWriteTimeUtc));
+            try { entries.Add(LocalEntry(item, forDisplay)); }
+            catch (Exception e) when (forDisplay && e is (IOException or UnauthorizedAccessException))
+            {
+                entries.Add(FileEntry.Unavailable(item.Name, item is DirectoryInfo, e.Message));
+            }
         }
         return entries;
+    }
+
+    private static FileEntry LocalEntry(FileSystemInfo item, bool forDisplay)
+    {
+        var attributes = item.Attributes;
+        if (attributes == (FileAttributes)(-1)) throw new FileNotFoundException("项目已不存在。", item.FullName);
+        var link = attributes.HasFlag(FileAttributes.ReparsePoint);
+        var directory = attributes.HasFlag(FileAttributes.Directory);
+        return new FileEntry(item.Name, item.FullName, directory, link,
+            item is FileInfo file && !link && !directory ? file.Length : 0, item.LastWriteTimeUtc)
+        {
+            Hidden = forDisplay && (attributes.HasFlag(FileAttributes.Hidden) || item.Name.StartsWith('.'))
+        };
+    }
+
+    public static FileListing UploadSelection(string[] paths)
+    {
+        if (paths.Length == 0) throw new IOException("请选择要上传的文件。");
+        var entries = paths.Select(path =>
+        {
+            var file = new FileInfo(FilePaths.Normalize(false, path));
+            var entry = LocalEntry(file, forDisplay: true);
+            if (entry.IsDirectory || entry.IsLink)
+                throw new IOException("请选择普通文件 " + entry.Path);
+            return entry;
+        }).ToArray();
+        var parent = Path.GetDirectoryName(entries[0].Path)!;
+        return new FileListing(parent, FilePaths.Parent(false, parent), entries);
     }
 
     public async Task<FileEntry?> FindAsync(string path, CancellationToken ct)
     {
         var name = FilePaths.Name(Remote, path);
-        var entries = await ListAsync(FilePaths.Parent(Remote, path)!, ct);
+        var parent = FilePaths.Parent(Remote, path)!;
+        // Recheck the same raw file on every read. Unrelated, unrepresentable siblings are
+        // irrelevant to this lookup, but directory walks and all destination checks stay strict.
+        if (drive != null && path == downloadPath)
+        {
+            var entry = (await drive.ListAsync(parent, ct, onlyName: name)).SingleOrDefault();
+            if (entry == null) return null;
+            if (entry.Error != null || entry.Name != name || entry.Path != path)
+                throw new IOException("远程文件信息与所选路径不一致。");
+            if (!entry.IsDirectory) return entry;
+        }
+        var entries = await ListAsync(parent, ct);
         return entries.FirstOrDefault(e => Names.Equals(e.Name, name));
     }
 

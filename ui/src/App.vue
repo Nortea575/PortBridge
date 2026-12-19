@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { Database, Puzzle } from '@lucide/vue'
-import { ArrowRightLeft, Cable, ChevronDown, CircleAlert, CircleCheck, CloudDownload, Download, Ellipsis, FileInput, Folder, FolderOpen, ListOrdered, Monitor, Moon, PanelLeft, PanelRight, Pencil, Plus, Power, Search, Settings2, Sun, Terminal, Unplug, X } from '@lucide/vue'
+import { ArrowRightLeft, Cable, ChevronDown, CircleAlert, CircleCheck, CloudDownload, Database, Download, Ellipsis, FileInput, FolderOpen, ListOrdered, Monitor, Moon, PanelLeft, PanelRight, Plus, Power, Puzzle, Search, Settings2, Sun, Terminal, Unplug, X } from '@lucide/vue'
 import { state, current, active, address, connection, notice, online, perform, report, request, start, prompt, activeTransfers } from './bridge'
-import type { Page, Profile, Theme } from './bridge'
-import { disconnectFiles, fileProtocol } from './files'
+import type { Profile, Theme } from './bridge'
+import { disconnectFiles } from './files'
 import type { Side } from './files'
+import ProfileActions from './ProfileActions.vue'
 import ProfileEditor from './ProfileEditor.vue'
 import Preferences from './Preferences.vue'
 import Workspace from './Workspace.vue'
 import Modal from './Modal.vue'
 import FileManager from './FileManager.vue'
-import Activity from './Activity.vue'
 
 const page = ref<'work'|'edit'|'settings'|'files'|'queue'>('work')
 const workspaces = ref<InstanceType<typeof Workspace>[]>([])
 const manager = ref<InstanceType<typeof FileManager>>()
-const showManager = ref(false)
+let beforeSettings:'work'|'files'|'queue' = 'work'
+let selecting = ''
 const menu = ref<HTMLDivElement>()
 const server = ref<Profile>()
 const selectedEdit = ref<Profile>()
@@ -32,37 +32,50 @@ const themes: Record<Theme, {icon: typeof Sun; label: string}> = {
 const onlineCount = computed(() => state.value?.profiles.filter(p => online(connection(p.id))).length ?? 0)
 const shown = computed(() => state.value?.profiles.filter(p =>
   [p.name, address(p), p.kind].some(text => text.toLowerCase().includes(search.value.trim().toLowerCase()))) ?? [])
-const loaded = computed(() => state.value?.profiles.filter(p => visited.value.has(p.id)) ?? [])
+const loaded = computed(() => state.value?.profiles.filter(p => p.kind==='ssh' && visited.value.has(p.id)) ?? [])
 const transferring = computed(() => new Set(activeTransfers.value.flatMap(t => [t.fromProfileId,t.toProfileId])))
 const showForm = computed(() => page.value === 'edit' || (page.value === 'work' && !current.value))
-watch(() => current.value?.id, id => { if (id) visited.value.add(id) })
+watch(() => current.value?.id, id => {
+  if (id) visited.value.add(id)
+  if (!selecting && (page.value==='work' || page.value==='files')) showProfile()
+})
 watch(() => state.value?.dark, dark => { document.documentElement.dataset.theme = dark ? 'dark' : 'light' })
 
 async function canLeave() {
   menuOpen.value = false
   return !editor.value || await editor.value.leave()
 }
-async function select(id: string, shortcut?:Page) {
+function showFiles(id?:string, side?:Side, connect=false) {
+  page.value = 'files'
+  if (manager.value) manager.value.open(id,side,connect)
+  else nextTick(() => {
+    if (page.value==='files') manager.value?.open(id,side,connect)
+  })
+}
+function showProfile() {
+  const p = current.value
+  if (p && (p.kind!=='ssh' || p.defaultPage==='files')) showFiles(p.id)
+  else page.value = 'work'
+}
+async function select(id: string, shortcut?:'terminal'|'forward', activate=true) {
   if (!await canLeave()) return
+  selecting = id
   try {
     if (current.value?.id !== id) await request('profile.select', id)
+    if (current.value?.id !== id || selecting!==id) return
     selectedEdit.value = undefined
+    if (!shortcut || current.value.kind!=='ssh') return showProfile()
     page.value = 'work'
-    if (shortcut) {
-      await nextTick()
-      workspaces.value.find(w => w.profileId===id)?.switchTab(shortcut)
-    }
+    await nextTick()
+    workspaces.value.find(w => w.profileId===id)?.switchTab(shortcut,activate)
   } catch (error) { report(error as Error) }
+  finally { if (selecting===id) selecting='' }
 }
 async function openPage(target:'files'|'queue', id?:string, side?:Side) {
   if (!await canLeave()) return
   selectedEdit.value = undefined
-  page.value = target
-  if (target==='files') {
-    showManager.value = true
-    await nextTick()
-    manager.value!.open(id,side)
-  }
+  if (target==='files') showFiles(id,side,!!id)
+  else page.value = 'queue'
 }
 async function serverMenu(profile:Profile, event:MouseEvent) {
   const trigger = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -87,11 +100,14 @@ async function edit(profile?: Profile) {
 }
 async function settings() {
   if (!await canLeave()) return
+  if (page.value==='settings') return home()
+  beforeSettings = page.value==='files'||page.value==='queue' ? page.value : 'work'
   selectedEdit.value = undefined
-  page.value = page.value === 'settings' ? 'work' : 'settings'
+  page.value = 'settings'
 }
 function home() {
-  page.value = 'work'
+  if (page.value==='settings' && beforeSettings!=='work') page.value = beforeSettings
+  else showProfile()
   search.value = ''
   menuOpen.value = false
   selectedEdit.value = undefined
@@ -177,12 +193,13 @@ onMounted(() => start().catch(e => { startupError.value = e.message }))
       @focusout="!menu?.contains($event.relatedTarget as Node | null) && (server=undefined)" @click="server=undefined">
       <strong class="cut">{{ server.name }}</strong>
       <button v-if="server.kind==='ssh'" @click="select(server.id,'terminal')"><Terminal/>打开终端</button>
-      <button title="单栏打开文件" @click="openPage('files',server.id)"><Folder/>打开 {{ fileProtocol(server) }} 文件</button>
+      <button title="单栏打开文件" @click="openPage('files',server.id)"><FolderOpen/>打开文件管理</button>
       <button title="在左栏打开" @click="openPage('files',server.id,0)"><PanelLeft/>在左栏打开</button>
       <button title="在右栏打开" @click="openPage('files',server.id,1)"><PanelRight/>在右栏打开</button>
       <button v-if="server.kind==='ssh'" @click="select(server.id,'forward')"><Cable/>查看转发</button>
       <hr>
-      <button :disabled="active(connection(server.id))" @click="edit(server)"><Pencil/>编辑服务器</button>
+      <ProfileActions :profile="server" @edit="edit(server)"/>
+      <hr>
       <button :disabled="connection(server.id).files!=='online'" @click="disconnectFiles(server.id)"><Unplug/>仅断开文件</button>
       <button :disabled="!active(connection(server.id)) || connection(server.id).busy" @click="perform('profile.disconnect',server.id)"><Power/>断开服务器</button>
     </div>
@@ -202,10 +219,11 @@ onMounted(() => start().catch(e => { startupError.value = e.message }))
       <ProfileEditor v-if="showForm" :key="selectedEdit?.id ?? 'create'" ref="editor" :profile="selectedEdit" :first="!state.profiles.length"
         @done="home" @import="importProfile"/>
       <Preferences v-if="page==='settings'" :settings="state" @back="home"/>
-      <FileManager v-if="showManager" v-show="page==='files'" ref="manager" :visible="page==='files'" @select="select" @queue="openPage('queue')"/>
-      <Activity v-if="page==='queue'" full @select="select" @files="openPage('files')"/>
+      <FileManager v-show="page==='files' || page==='queue'" ref="manager" :visible="page==='files'" :queue="page==='queue'"
+        @select="select" @queue="openPage('queue')" @files="openPage('files')"/>
       <Workspace v-for="p in loaded" v-show="p.id===current?.id && page==='work'" :key="p.id + p.kind + address(p)"
-        ref="workspaces" :visible="p.id===current?.id && page==='work'" :profile="p" :conn="connection(p.id)" @edit="edit(p)" @select="select"/>
+        ref="workspaces" :visible="p.id===current?.id && page==='work'" :profile="p" :conn="connection(p.id)"
+        @edit="edit(p)" @select="select" @files="openPage('files',p.id)"/>
     </main>
     <Modal v-if="prompt" :title="prompt.title" @cancel="prompt.complete(0)">
       <p class="prompt-body">{{ prompt.body }}</p>

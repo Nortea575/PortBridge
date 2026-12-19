@@ -14,6 +14,20 @@ internal sealed record Command(string Action, string Id = "", string ProfileId =
 internal sealed partial class MainForm
 {
     internal Action<string> OpenLink = url => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+    internal Func<IWin32Window, string[]?> PickUpload = static owner =>
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "选择要上传的本机文件", Filter = "所有文件|*.*", Multiselect = true,
+            CheckFileExists = true, RestoreDirectory = true, DereferenceLinks = false
+        };
+        return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.FileNames : null;
+    };
+    internal Func<IWin32Window, string?> PickDownload = static owner =>
+    {
+        using var dialog = new FolderBrowserDialog { Description = "选择本机下载目录", UseDescriptionForTitle = true };
+        return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;
+    };
 
     private ServerRuntime GetServer(string id) => servers.TryGetValue(id, out var found)
         ? found : throw new InvalidOperationException("未找到对应的服务器。");
@@ -96,6 +110,11 @@ internal sealed partial class MainForm
             case "profile.import": return ImportProfile();
             case "profile.save": return SaveProfile(c.Data, c.ProfileId);
             case "profile.key": return ChooseKey(c.ProfileId);
+            case "file.pickUpload":
+                if (PickUpload(this) is not { Length: > 0 } paths) return null;
+                return await Task.Run(() => FileStore.UploadSelection(paths), lifetime.Token);
+            case "file.pickDownload":
+                return PickDownload(this) is { Length: > 0 } folder ? FilePaths.Normalize(false, folder) : "";
             case "file.list":
             case "file.mkdir":
             case "file.rename":
@@ -208,7 +227,8 @@ internal sealed partial class MainForm
             case "file.list":
                 var listRemote = c.Flag("remote");
                 var directory = c.Text("path");
-                return await files.ListAsync(listRemote, !listRemote && directory == "" ? InitialLocalFolder : directory);
+                return await files.ListAsync(listRemote, !listRemote && directory == "" ? InitialLocalFolder : directory,
+                    lifetime.Token, forDisplay: true);
             case "file.mkdir": await files.CreateDirectoryAsync(c.Flag("remote"), c.Text("parent"), c.Text("name")); break;
             case "file.rename": await files.RenameAsync(c.Flag("remote"), c.Text("path"), c.Text("name")); break;
             case "file.delete":

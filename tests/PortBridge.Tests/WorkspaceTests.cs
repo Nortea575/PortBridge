@@ -73,7 +73,7 @@ internal sealed partial class DesktopTests
             return Task.FromResult((p.Id == "a" ? fixture : second).GetProperty("password").GetString()!);
         };
         await JS("window.visible = selector => [...document.querySelectorAll(selector)].find(n=>n.getClientRects().length)");
-        await Wait("visible('.workspace .tabs .chosen')?.innerText.includes('文件')");
+        await Wait("visible('.file-manager .files.single .pane-login') && visible('.file-tabs .active')?.innerText.includes('资源仓库')");
         var local = (FileListing)(await Call("file.list", data: new { remote = false, path = "" }))!;
         if (local.Path != form.InitialLocalFolder) throw new Exception("Independent local listing failed");
         await JS("visible('button.server').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))");
@@ -81,8 +81,8 @@ internal sealed partial class DesktopTests
         await Capture("server-menu");
         await Click(".server-menu button[title='单栏打开文件']");
         await Wait("visible('.file-manager .files.single')?.innerText.includes('连接验证.txt')");
-        await Capture("single-dark");
         var a = (string)(await Call("file.connect", "a"))!;
+        await CheckFileBrowser(a);
         await Click(".file-manager button[aria-label='双栏']");
         await Wait("visible('select[aria-label=\"右栏位置\"]')");
         await JS("const chooseB=visible('select[aria-label=\"右栏位置\"]');chooseB.value='b';chooseB.dispatchEvent(new Event('change',{bubbles:true}))");
@@ -116,6 +116,7 @@ internal sealed partial class DesktopTests
         form.Size = form.MinimumSize;
         await Capture("manager-compact");
         await Wait("document.documentElement.scrollWidth<=window.innerWidth");
+        await Wait("visible('.file-manager .file-list')?.clientHeight>=28");
         form.Size = new Size(1240,820);
         await Call("app.theme", data: new { theme = "dark" });
         Console.WriteLine("PASS stage 2: two independent real SFTP endpoints, WebView copy, refreshed target and swap.");
@@ -179,6 +180,8 @@ internal sealed partial class DesktopTests
         try { await Call("file.list", "b", new { remote = true, path = "/" }, b); throw new Exception("Stale file session accepted"); }
         catch (InvalidOperationException) { }
         await Call("file.list", "a", new { remote = true, path = "/" }, a);
+        await Click(right + ".pane-login button.primary");
+        await Wait("visible('input[aria-label=\"右栏路径\"]')?.value==='/数据' && visible('.file-manager .file-pane:nth-child(2) .file-row [title=\"访问记录.csv\"]')");
         Console.WriteLine("PASS: file-only disconnect preserved SSH and the other pane, rejected stale file session.");
     }
 

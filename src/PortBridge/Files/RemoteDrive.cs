@@ -1,5 +1,7 @@
 using FluentFTP;
 using Renci.SshNet;
+using Renci.SshNet.Sftp;
+using System.Globalization;
 using System.Net;
 
 namespace PortBridge;
@@ -11,7 +13,7 @@ internal interface IRemoteDrive : IDisposable
     string Fingerprint { get; }
     Task ConnectAsync(string secret, Func<string, string, bool> trust, CancellationToken ct);
     Task<IRemoteDrive> DuplicateAsync(CancellationToken ct);
-    Task<List<FileEntry>> ListAsync(string path, CancellationToken ct);
+    Task<List<FileEntry>> ListAsync(string path, CancellationToken ct, bool forDisplay = false, string? onlyName = null);
     Task CreateAsync(string path, CancellationToken ct);
     Task DeleteAsync(string path, bool directory, CancellationToken ct);
     Task RenameAsync(string path, string destination, bool replace, CancellationToken ct);
@@ -57,15 +59,26 @@ internal sealed class SftpDrive(ServerProfile profile) : IRemoteDrive
         catch { copy.Dispose(); throw; }
     }
 
-    public async Task<List<FileEntry>> ListAsync(string path, CancellationToken ct)
+    private static string Permissions(SftpFileAttributes a) => new([
+        a.OwnerCanRead ? 'r' : '-', a.OwnerCanWrite ? 'w' : '-',
+        a.IsUIDBitSet ? (a.OwnerCanExecute ? 's' : 'S') : (a.OwnerCanExecute ? 'x' : '-'),
+        a.GroupCanRead ? 'r' : '-', a.GroupCanWrite ? 'w' : '-',
+        a.IsGroupIDBitSet ? (a.GroupCanExecute ? 's' : 'S') : (a.GroupCanExecute ? 'x' : '-'),
+        a.OthersCanRead ? 'r' : '-', a.OthersCanWrite ? 'w' : '-',
+        a.IsStickyBitSet ? (a.OthersCanExecute ? 't' : 'T') : (a.OthersCanExecute ? 'x' : '-')
+    ]);
+
+    public async Task<List<FileEntry>> ListAsync(string path, CancellationToken ct, bool forDisplay = false, string? onlyName = null)
     {
         var entries = new List<FileEntry>();
         await foreach (var item in client.ListDirectoryAsync(path, ct))
         {
-            if (item.Name is "." or "..") continue;
-            entries.Add(new FileEntry(item.Name, FilePaths.Child(true, path, item.Name),
+            if (item.Name is "." or ".." || onlyName != null && item.Name != onlyName) continue;
+            entries.Add(FileEntry.Remote(path, item.Name,
                 item.IsDirectory, item.IsSymbolicLink || !(item.IsRegularFile || item.IsDirectory),
-                item.IsDirectory ? 0 : item.Length, item.LastWriteTimeUtc));
+                item.IsDirectory ? 0 : item.Length, item.LastWriteTimeUtc, forDisplay,
+                forDisplay ? Permissions(item.Attributes) : null,
+                forDisplay && item.UserId >= 0 ? item.UserId.ToString(CultureInfo.InvariantCulture) : null));
         }
         return entries;
     }
@@ -155,17 +168,17 @@ internal sealed class FtpDrive(ServerProfile profile) : IRemoteDrive
         catch { copy.Dispose(); throw; }
     }
 
-    public async Task<List<FileEntry>> ListAsync(string path, CancellationToken ct)
+    public async Task<List<FileEntry>> ListAsync(string path, CancellationToken ct, bool forDisplay = false, string? onlyName = null)
     {
         if (!await client.DirectoryExists(path, ct)) throw new DirectoryNotFoundException("无法访问远程目录 " + path);
         var entries = new List<FileEntry>();
         foreach (var item in await client.GetListing(path, FtpListOption.AllFiles, ct))
         {
-            if (item.Name is "." or "..") continue;
+            if (item.Name is "." or ".." || onlyName != null && item.Name != onlyName) continue;
             var directory = item.Type == FtpObjectType.Directory;
-            entries.Add(new FileEntry(item.Name, FilePaths.Child(true, path, item.Name),
+            entries.Add(FileEntry.Remote(path, item.Name,
                 directory, item.Type == FtpObjectType.Link, directory ? 0 : item.Size,
-                item.Modified == DateTime.MinValue ? null : item.Modified));
+                item.Modified == DateTime.MinValue ? null : item.Modified, forDisplay));
         }
         return entries;
     }

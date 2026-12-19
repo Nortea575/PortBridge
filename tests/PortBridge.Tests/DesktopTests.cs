@@ -252,11 +252,13 @@ internal sealed partial class DesktopTests(MainForm form, string output, JsonEle
         var fileA = (string)(await Call("file.connect", a))!;
         var sample = "资料 &copy; " + Guid.NewGuid().ToString("N")[..5];
         await Call("file.mkdir", a, new { remote = true, parent = "/", name = sample }, fileA);
-        await Click(".file-pane:nth-child(2) button[title='刷新']");
+        await Click(".file-manager button[title='刷新']");
         await Wait($"visible('.files').innerText.includes({JsonSerializer.Serialize(sample)})");
         await Call("file.delete", a, new { remote = true, paths = new[] { "/" + sample } }, fileA);
-        await Click(".file-pane:nth-child(2) .file-row:has([title='连接验证.txt'])");
-        await Click("button[title='远程 → 本地']");
+        form.PickDownload = _ => form.InitialLocalFolder;
+        await Click(".file-manager .file-row:has([title='连接验证.txt'])");
+        await Click(".file-manager button[title='下载所选']");
+        await Wait("visible('dialog .source-list')?.innerText.includes('连接验证.txt')");
         await Click("dialog .primary");
         var downloaded = Path.Combine(form.InitialLocalFolder, "连接验证.txt");
         await Until(() => File.Exists(downloaded), "Small transfer did not complete");
@@ -349,8 +351,8 @@ internal sealed partial class DesktopTests(MainForm form, string output, JsonEle
         {
             profile = new { id = "", name = "本机文件站", kind = "ftp", host, port = fixture.GetProperty("ftpPort").GetInt32(), user, auth = "password" }
         }))!;
-        await Wait("visible('.workspace h1')?.textContent==='本机文件站'");
-        await Click(".workspace .empty-service .primary");
+        await Wait("visible('.file-manager .file-tabs .active')?.innerText.includes('本机文件站')");
+        await Click(".file-manager .pane-login .primary");
         var plain = await Prompt("本机文件站", "连接 FTP");
         if (!plain.Controls.OfType<Label>().Any(l => l.Text.Contains("明文传输")) ||
             plain.AcceptButton is not Button { Text: "取消" })

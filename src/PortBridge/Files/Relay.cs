@@ -37,7 +37,8 @@ internal sealed partial class TransferCoordinator
         CheckConnections(job, ct);
         using var input = job.From == null ? null : await job.From.OpenTransferAsync(ct);
         using var output = job.To == null ? null : await job.To.OpenTransferAsync(ct);
-        var source = new FileStore(input);
+        var download = input != null && output == null && job.Item.Mode == "relay" ? job.Item.Source : null;
+        var source = new FileStore(input, download);
         var target = new FileStore(output);
         var parent = FilePaths.Parent(source.Remote, job.Item.Source)!;
         await source.ValidateDirectoryAsync(parent, ct);

@@ -85,6 +85,10 @@ export interface Entry {
   isLink: boolean
   size: number
   modified: string | null
+  permissions?: string | null
+  owner?: string | null
+  hidden?: boolean
+  error?: string | null
 }
 
 export interface Listing {

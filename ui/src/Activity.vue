@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronUp, FolderOpen, ListFilter, Pause, Play, Plug, RotateCcw, ScrollText, X } from '@lucide/vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronUp, FolderOpen, ListFilter, Maximize2, Pause, Play, Plug, RotateCcw, ScrollText, X } from '@lucide/vue'
 import { connection, formatSize, logs, perform, running, state, transfers } from './bridge'
 import { connectFiles } from './files'
 import type { Profile, Transfer } from './bridge'
 
 const props = defineProps<{profile?:Profile; full?:boolean}>()
-defineEmits<{select: [id:string];files:[]}>()
-const mode = ref<'logs'|'tasks'|null>(props.full ? 'tasks' : null)
+defineEmits<{select: [id:string];files:[];queue:[]}>()
+const mode = ref<'logs'|'tasks'|null>(null)
 const all = ref(!props.profile)
 const filter = ref<'all'|'pending'|'finished'>('all')
 const pending = ref(new Set<string>())
@@ -15,10 +15,17 @@ const matches = (id:string) => all.value || props.profile?.id===id
 const names = computed(() => new Map(state.value!.profiles.map(p => [p.id,p.name])))
 const label = (id:string) => id ? names.value.get(id) ?? '服务器已移除' : '本地'
 const list = computed(() => Array.from(transfers.values()).filter(t=>matches(t.fromProfileId) || matches(t.toProfileId)).reverse())
-const visible = computed(() => list.value.filter(t=>filter.value==='all' || (filter.value==='pending')===unfinished(t)))
+const visible = computed(() => !props.full || filter.value==='all' ? list.value :
+  list.value.filter(t=>(filter.value==='pending')===unfinished(t)))
 const events = computed(() => logs.filter(log => !log.profileId || matches(log.profileId)))
 const unfinished = (t:Transfer) => running(t) || t.status==='paused' || t.status==='failed'
-const working = computed(() => list.value.filter(running).length)
+const working = computed(() => list.value.filter(running))
+const progress = computed(() => {
+  const tasks = working.value
+  const bytes = tasks.reduce((sum,t)=>sum+t.bytes,0)
+  const total = tasks.every(t=>t.total>0) ? tasks.reduce((sum,t)=>sum+t.total,0) : 0
+  return { bytes, total, percent:total ? Math.min(100,Math.floor(100*bytes/total)) : null }
+})
 const labels = {queued:'等待中', running:'传输中', paused:'已暂停', completed:'已完成', failed:'失败', cancelled:'已取消', skipped:'已跳过'}
 const filters = {all:'全部', pending:'未完成', finished:'已结束'}
 const action = (t:Transfer) => t.mode==='sync' ? '同步' : t.mode==='direct' ? '直传' :
@@ -38,29 +45,49 @@ async function job(command:'retry'|'cancel'|'pause'|'resume',task:Transfer) {
   await perform('file.'+command,undefined,{transferId:task.id})
   pending.value.delete(task.id)
 }
-defineExpose({showTransfers:() => { mode.value='tasks' }})
+const compact = window.matchMedia('(max-height:500px)')
+function resize() {
+  if (compact.matches) mode.value = null
+}
+if (!props.profile) {
+  compact.addEventListener('change',resize)
+  onBeforeUnmount(() => compact.removeEventListener('change',resize))
+}
+defineExpose({showTransfers:() => {
+  if (!compact.matches) mode.value='tasks'
+  filter.value='all'
+}})
 </script>
 
 <template>
   <div :class="full ? 'queue-page workspace' : ['activity',{expanded:mode}]">
     <header v-if="full" class="workspace-header">
       <h1 class="grow">传输队列</h1>
-      <button @click="$emit('files')"><FolderOpen/>文件管理</button>
+      <button @click="$emit('files')"><FolderOpen/>返回文件管理</button>
     </header>
-    <div v-if="full" class="row queue-filter">
-      <div class="segmented">
+    <div class="row" :class="full ? 'queue-filter' : 'activity-header'">
+      <div v-if="full" class="segmented">
         <button v-for="(text,key) in filters" :key="key" :aria-pressed="filter===key" @click="filter=key">{{ text }}</button>
       </div>
-      <small class="end">{{ working }} 项传输中</small>
+      <template v-else>
+        <button class="plain" :aria-expanded="mode==='tasks'" @click="toggle('tasks')"><ArrowRightLeft/>传输队列<span v-if="working.length">{{ working.length }}</span></button>
+        <button class="plain" :aria-expanded="mode==='logs'" @click="toggle('logs')"><ScrollText/>事件记录</button>
+      </template>
+      <div v-if="working.length" class="row transfer-summary end">
+        <small v-if="full">{{ working.length }} 项传输中</small>
+        <progress v-if="progress.total" aria-label="当前任务总进度" :value="progress.bytes" :max="progress.total"/>
+        <small>{{ progress.percent===null ? formatSize(progress.bytes) : progress.percent+'%' }}</small>
+      </div>
+      <small v-else-if="full" class="end">共 {{ visible.length }} 项</small>
+      <small v-else-if="!mode" class="cut grow latest">{{ events[0]?.message }}</small>
+      <template v-if="!full">
+        <button v-if="profile && mode" class="plain end" @click="all=!all"><ListFilter/>{{ all ? '全部服务器' : '当前服务器' }}</button>
+        <button v-if="!profile" class="icon small end" aria-label="查看全部任务" title="最大化传输队列" @click="$emit('queue')"><Maximize2/></button>
+        <button class="icon small" :aria-label="mode?'收起':working.length?'展开传输队列':'展开事件记录'"
+          @click="mode = mode ? null : working.length ? 'tasks' : 'logs'"><ChevronDown v-if="mode"/><ChevronUp v-else/></button>
+      </template>
     </div>
-    <div v-else class="row activity-header">
-      <button class="plain" :aria-expanded="mode==='tasks'" @click="toggle('tasks')"><ArrowRightLeft/>传输队列<span v-if="working">{{ working }}</span></button>
-      <button class="plain" :aria-expanded="mode==='logs'" @click="toggle('logs')"><ScrollText/>事件记录</button>
-      <small v-if="!mode" class="cut grow latest">{{ events[0]?.message }}</small>
-      <button v-else-if="profile" class="plain end" @click="all=!all"><ListFilter/>{{ all ? '全部服务器' : '当前服务器' }}</button>
-      <button class="icon" :class="{end:!profile}" :aria-label="mode?'收起':'展开事件记录'" @click="mode = mode ? null : 'logs'"><ChevronDown v-if="mode"/><ChevronUp v-else/></button>
-    </div>
-    <div v-if="mode==='tasks'" class="activity-body scroller">
+    <div v-if="full || mode==='tasks'" class="activity-body scroller">
       <p v-if="!visible.length" class="empty-line">{{ list.length?'此分类下没有任务':'暂无传输任务' }}</p>
       <div v-for="t in visible" :key="t.id" class="row gap activity-row transfer-row">
         <div class="grow task-main">

@@ -196,10 +196,18 @@ details[open] summary { background:var(--selected) }
 .terminal-view .xterm { height:100%; padding:0 }
 .restart { align-self:center; margin-bottom:7px }
 
-.manager-header { padding:0 calc(var(--gutter) - 6px); height:54px; gap:7px; border-bottom:1px solid var(--line); flex:none }
-.file-tabs { gap:4px; overflow-x:auto; padding:4px 0 }
-.file-tabs > div { flex:none; padding:2px 5px 2px 0; border-radius:8px }
-.file-tabs .plain { min-width:0; font-size:12px; min-height:29px }
+.file-manager { container:manager / inline-size }
+.manager-header { padding:0 14px; height:48px; gap:7px; border-bottom:1px solid var(--line); flex:none }
+.manager-tools { flex:none; gap:2px }
+.manager-tools .layout-switch { padding:3px; margin-left:8px }
+.manager-tools button { font-size:12px; gap:5px; padding:0 8px; min-height:28px }
+.manager-tools button svg { width:15px }
+.tab-picker { position:relative }
+.tab-picker:focus-within { outline:2px solid var(--focus) }
+.tab-picker select { position:absolute; inset:0; opacity:0; height:100% }
+.file-tabs { gap:4px; overflow:auto hidden; scrollbar-width:none }
+.file-tabs > div { flex:0 1 auto; min-width:min(100%,106px); max-width:100%; padding:2px 5px 2px 0; border-radius:8px }
+.file-tabs .plain { flex-shrink:1; min-width:0; font-size:12px; min-height:29px }
 .file-tabs .plain svg { width:14px }
 .file-tabs .plain span { max-width:135px }
 .file-tabs .icon.small { width:21px; min-height:21px }
@@ -207,16 +215,15 @@ details[open] summary { background:var(--selected) }
 .file-tabs .active { background:var(--selected) }
 .file-tabs .active .plain { color:var(--ink); font-weight:600 }
 .file-tabs .active .plain svg { color:var(--accent-text) }
-.files { padding:0 var(--gutter) 16px }
-.files:first-child, .workspace-header + .files { border-top:1px solid var(--line) }
-.file-tools { padding:14px 0; flex-wrap:wrap }
+.file-tools { padding:5px 13px; flex-wrap:wrap; border-bottom:1px solid var(--subtle) }
+.file-tools button { min-height:30px; font-size:12px }
 .file-tools .segmented button { padding:0 9px; min-height:28px; gap:5px; font-size:12px }
 .file-tools button svg { width:15px }
 .file-tools .file-actions { gap:7px }
 .file-actions button:not(.plain):enabled { background:var(--accent-soft); color:var(--accent-text); border-color:transparent }
 .file-actions button:not(.plain):enabled:hover { background:var(--accent); color:var(--accent-ink) }
 .pane-switch { display:none }
-.file-panes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); min-height:0; border:1px solid var(--line); border-radius:11px; overflow:hidden }
+.file-panes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:minmax(0,1fr); min-height:0; overflow:hidden }
 .single .file-panes { grid-template-columns:minmax(0,1fr) }
 .file-pane { display:flex; flex-direction:column; min-width:0; min-height:0; padding:0 12px; container-type:inline-size }
 .file-pane + .file-pane { border-left:1px solid var(--line) }
@@ -279,6 +286,9 @@ strong.review-path { font-weight:610 }
 .activity-header button { font-size:12px; min-height:29px; padding:0 7px }
 .activity-header button svg { width:15px; height:15px }
 .activity-header button[aria-expanded=true] { background:var(--surface); color:var(--ink) }
+.transfer-summary { gap:8px; padding:0 8px; white-space:nowrap }
+.transfer-summary progress { width:clamp(36px,13vw,156px); min-width:0 }
+.activity-header .transfer-summary + .end { margin-left:0 }
 .latest { margin:0 6px 0 14px; text-align:right }
 .activity-body { margin:0 var(--gutter); padding-bottom:8px; user-select:text }
 .activity-row { font-size:12px; min-height:34px; padding:4px 0; border-bottom:1px solid var(--subtle); overflow-wrap:anywhere }
@@ -319,17 +329,26 @@ progress::-webkit-progress-value { background:var(--accent-text) }
   .rule-row .endpoint:last-of-type { color:var(--muted) }
   .rule-row .endpoint:last-of-type::before { content:"→ " }
 }
-@media (min-width:781px) and (max-width:944px), (max-width:699px) {
+@container manager (max-width:719px) {
   .pane-switch { display:flex; flex:1 1 110px; max-width:155px }
   .pane-switch button { padding:0 6px; min-height:28px }
   .file-panes { grid-template-columns:minmax(0,1fr) }
-  .file-pane:not(.shown),.file-title { display:none }
+  .file-pane:not(.shown), .swap-panes span, .manager-tools span { display:none }
   .file-pane + .file-pane { border:none }
-  .file-tools { flex-wrap:wrap }
+  .manager-tools button { padding:0 6px }
   .file-tools button { gap:4px }
-  .file-tools .layout-switch span { display:none }
   .file-tools .segmented button { padding:0 7px }
   .file-actions button { padding:0 8px; font-size:12px }
+}
+@container manager (max-width:480px) {
+  .file-manager .file-tools { padding:4px 7px; gap:3px }
+  .file-manager .pane-switch { flex:0 1 90px }
+  .file-manager .file-actions .copy-label { display:none }
+  .file-manager .file-tools button { padding:0 5px }
+  .manager-header { gap:3px }
+  .queue-filter { flex-wrap:wrap }
+}
+@media (min-width:781px) and (max-width:944px), (max-width:699px) {
   .setting { gap:12px; flex-wrap:wrap }
 }
 @media (max-width:780px) {
@@ -371,9 +390,11 @@ progress::-webkit-progress-value { background:var(--accent-text) }
   .rule-name { grid-row:1 }
   .rule-row .endpoint { grid-column:1/-1 }
   .rule-actions { grid-row:1; grid-column:2 }
-  .activity-header .icon { margin-left:auto }
   .activity-header { gap:0 }
   .activity-header button { gap:4px }
+  .activity-header .transfer-summary { gap:4px; padding:0 3px }
+  .activity-header .transfer-summary progress { width:30px }
+  .activity-header:has(.transfer-summary + .plain) .transfer-summary { display:none }
   .editor h1 { font-size:21px }
   .editor-page { padding-top:25px; scrollbar-gutter:auto }
   .fields,.fields:has(.span) { gap:13px 10px; grid-template-columns:minmax(0,1fr) 103px }
@@ -385,7 +406,7 @@ progress::-webkit-progress-value { background:var(--accent-text) }
 }
 @media (max-height:660px) {
   .workspace-header { padding-block:12px 9px }
-  .rule-tools,.file-tools { padding-block:11px }
+  .rule-tools { padding-block:11px }
   .activity.expanded { height:23vh }
   .editor-page { padding-block:20px }
   .protocol { margin:16px 0 }
@@ -407,6 +428,8 @@ progress::-webkit-progress-value { background:var(--accent-text) }
   .side-title { margin-top:10px }
   .side-bottom { padding-top:3px; margin-top:2px }
   .side-bottom .plain { min-height:29px }
+  .server-menu button { min-height:27px; font-size:12px }
+  .server-menu hr { margin-block:3px }
   .workspace { overflow:auto }
   .workspace-header { padding-block:5px }
   .scope { display:flex; gap:10px; align-items:center }
@@ -421,14 +444,15 @@ progress::-webkit-progress-value { background:var(--accent-text) }
   .activity .activity-body { padding-bottom:2px }
   .activity .transfer-row { padding:3px 0; min-height:54px; line-height:1.35 }
   .activity .task-stats, .activity .task-stats small { font-size:11px }
-  .rule-tools,.file-tools { padding:6px 0 }
+  .rule-tools { padding:6px 0 }
+  .file-tools { padding-block:3px }
   .rule-tools { flex-wrap:nowrap }
   .rule-tools h2 { display:none }
   .rule-tools button,.file-tools button { min-height:29px; font-size:12px; padding:0 9px }
   .rule-row { min-height:51px }
   .rules { min-height:128px }
-  .files { min-height:246px; padding-bottom:4px }
-  .file-manager .files { min-height:0 }
+  .file-manager .files { min-height:236px }
+  .file-manager .files.single { min-height:192px }
   .pane-tools { height:34px }
   .file-label { margin-top:0 }
   .file-grid { min-height:27px }
@@ -443,12 +467,8 @@ progress::-webkit-progress-value { background:var(--accent-text) }
   .toast .grow { max-height:28vh; overflow:auto }
 }
 @media (max-height:480px) and (max-width:560px) {
-  .file-manager .file-tools { gap:4px }
-  .file-manager .pane-switch { flex:0 1 90px }
   .file-manager .file-actions { gap:3px }
-  .file-manager .file-actions .copy-label { display:none }
   .file-manager .layout-switch button { padding:0 5px }
-  .file-manager .file-tools .icon { width:26px; padding:0 }
   .file-manager .file-actions button { padding:0 5px }
   .rule-tools { justify-content:space-between }
   .rule-row { grid-template-columns:minmax(90px,.9fr) minmax(105px,1.3fr) auto; grid-template-rows:20px 20px; padding:6px 0; gap:0 8px }
@@ -464,7 +484,8 @@ progress::-webkit-progress-value { background:var(--accent-text) }
   .file-manager .file-tools .segmented { padding:2px }
   .file-manager .pane-tools { height:30px }
   .file-manager .activity.expanded { min-height:92px }
-  .file-manager:has(.activity.expanded) .file-info { display:none }
+  .file-manager .files { min-height:228px }
+  .file-manager .files.single { min-height:188px }
 }
 @media (max-height:480px) and (min-width:430px) and (max-width:560px) {
   .activity .transfer-row { flex-wrap:nowrap }

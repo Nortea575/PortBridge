@@ -1,7 +1,42 @@
+using System.Text.Json.Serialization;
+
 namespace PortBridge;
 
 internal sealed record FileListing(string Path, string? Parent, FileEntry[] Entries);
-internal sealed record FileEntry(string Name, string Path, bool IsDirectory, bool IsLink, long Size, DateTime? Modified);
+internal sealed record FileEntry(string Name, string Path, bool IsDirectory, bool IsLink, long Size, DateTime? Modified)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Permissions { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Owner { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Hidden { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Error { get; init; }
+
+    // An unavailable row has no usable filesystem path, even if sent back as a command.
+    public static FileEntry Unavailable(string name, bool directory, string reason)
+    {
+        var label = string.IsNullOrWhiteSpace(name) ? "（空白名称）" :
+            string.Concat(name.Select(c => char.IsControl(c) ? '\uFFFD' : c));
+        return new FileEntry(label, "::unavailable:" + name, directory, false, -1, null)
+        {
+            Error = reason, Hidden = name.StartsWith('.')
+        };
+    }
+
+    public static FileEntry Remote(string parent, string name, bool directory, bool link, long size,
+        DateTime? modified, bool forDisplay, string? permissions = null, string? owner = null)
+    {
+        try
+        {
+            return new FileEntry(name, FilePaths.Child(true, parent, name), directory, link, size, modified)
+            {
+                Permissions = permissions, Owner = owner, Hidden = forDisplay && name.StartsWith('.')
+            };
+        }
+        catch (IOException error) when (forDisplay)
+        {
+            return Unavailable(name, directory, error.Message);
+        }
+    }
+}
 
 internal static class FilePaths
 {
@@ -116,7 +151,8 @@ internal sealed class FileSession(ServerProfile? profile = null, TransferCoordin
         finally { control.Release(); }
     });
 
-    public Task<FileListing> ListAsync(bool remote, string path = "", CancellationToken token = default) =>
+    // Transfers and sync use strict enumeration. Only the browser can request partial results.
+    public Task<FileListing> ListAsync(bool remote, string path = "", CancellationToken token = default, bool forDisplay = false) =>
         AccessAsync(remote, async (store, ct) =>
         {
             if (!remote && path == FilePaths.Drives)
@@ -124,7 +160,7 @@ internal sealed class FileSession(ServerProfile? profile = null, TransferCoordin
                     .Select(d => new FileEntry(d.Name, d.Name, true, false, 0, null)).ToArray());
             if (path == "") path = remote ? drive!.Home : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             path = FilePaths.Normalize(remote, path);
-            var entries = await store.ListAsync(path, ct);
+            var entries = await store.ListAsync(path, ct, forDisplay);
             return new FileListing(path, FilePaths.Parent(remote, path), entries
                 .OrderByDescending(e => e.IsDirectory).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToArray());
         }, token);

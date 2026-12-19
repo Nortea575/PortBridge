@@ -51,9 +51,56 @@ internal static class FileTests
             await files.DeleteAsync(false, folder.Path);
             Check(!(await files.ListAsync(false, temp.FullName)).Entries.Any(), "Local delete");
             await Reject(() => files.ListAsync(true), "Remote access without a connection");
+            await BrowsingAsync(files, temp);
             await LocalTransfersAsync(temp);
         }
         finally { temp.Delete(true); }
+    }
+
+    private static async Task BrowsingAsync(FileSession files, DirectoryInfo temp)
+    {
+        var folder = temp.CreateSubdirectory("文件列表");
+        var child = folder.CreateSubdirectory("子目录");
+        var hidden = Path.Combine(folder.FullName, "隐藏.txt");
+        var dot = Path.Combine(folder.FullName, ".env");
+        var regular = Path.Combine(folder.FullName, "文件 空格.txt");
+        await File.WriteAllTextAsync(hidden, "hidden");
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+        await File.WriteAllTextAsync(dot, "");
+        await File.WriteAllTextAsync(regular, "normal");
+        var result = await files.ListAsync(false, folder.FullName, forDisplay: true);
+        Check(result.Parent == temp.FullName && result.Entries.Length == 4 && result.Entries[0].Path == child.FullName,
+            "Lost breadcrumb, directory order or files");
+        Check(result.Entries.Where(x => x.Hidden).Select(x => x.Path).ToHashSet().SetEquals([hidden, dot]),
+            "Windows hidden flags and dotfiles must both be available to the filter");
+        Check((await files.ListAsync(false, child.FullName, forDisplay: true)).Entries.Length == 0, "Empty folder");
+        await Reject(() => files.ListAsync(false, regular, forDisplay: true), "Listing error became an empty folder");
+        var selection = FileStore.UploadSelection([regular, dot]);
+        Check(selection.Path == folder.FullName && selection.Parent == temp.FullName &&
+            selection.Entries is [{ Size: 6 }, { Size: 0 }] && selection.Entries[0].Path == regular &&
+            selection.Entries[1].Path == dot, "Upload picker changed file order or included extra siblings");
+        await Reject(() => Task.FromResult(FileStore.UploadSelection([child.FullName])), "Directory picked as a file");
+        await Reject(() => Task.FromResult(FileStore.UploadSelection([regular, regular + ".gone"])), "Missing upload source");
+
+        static FileEntry Remote(string name, bool display) =>
+            FileEntry.Remote("/data", name, false, false, 1, null, display, "rw-r--r--", "0");
+        string[] invalid = [@"bad\name", "bad\r\nname", "   ", "../elsewhere"];
+        var mixed = invalid.Prepend(".config").Append("正常.txt").Select(name => Remote(name, true)).ToArray();
+        Check(mixed[0].Hidden && mixed[^1].Path == "/data/正常.txt" && mixed[^1].Error == null &&
+            mixed.Count(x => x.Error != null) == invalid.Length, "Invalid remote names hid valid rows");
+        foreach (var name in invalid)
+        {
+            var row = Remote(name, true);
+            Check(!row.Name.Any(char.IsControl), "Control characters in row label");
+            await Reject(() => Task.FromResult(FilePaths.Normalize(true, row.Path)), "Placeholder used as remote path");
+            await Reject(() => Task.FromResult(FilePaths.Normalize(false, row.Path)), "Placeholder used as local path");
+            await Reject(() => Task.FromResult(Remote(name, false)), "Partial listing accepted for a transfer");
+        }
+        var json = JsonSerializer.SerializeToElement(mixed, MainForm.Wire);
+        Check(json[0].GetProperty("hidden").GetBoolean() && json[0].GetProperty("owner").GetString() == "0" &&
+            json[0].GetProperty("permissions").GetString() == "rw-r--r--" && json[1].GetProperty("error").GetString()?.Length > 0,
+            "Missing display fields on WebView bridge");
+        Console.WriteLine("PASS browser: local flags, multi-file selection, partial listing isolation, WebView metadata");
     }
 
     private static async Task<TransferItem> Wait(TransferCoordinator queue, TransferItem initial, string status = "completed")
@@ -198,6 +245,25 @@ internal static class FileTests
         {
             await files.ConnectAsync(fixture.Password, TrustRestricted, deadline.Token);
             Check((await files.ListAsync(true)).Entries.Any(e => e.Name == "连接验证.txt"), "SFTP required a shell");
+            var mixed = await files.ListAsync(true, "/兼容性", forDisplay: true);
+            Check(mixed.Entries.Length == 2 &&
+                mixed.Entries.Single(e => e.Name == @"bad\name.txt").Error != null &&
+                mixed.Entries.Single(e => e.Name == "正常.txt") is
+                    { Error: null, Size: 2, Permissions: "rw-r-----", Owner: "1001", Path: "/兼容性/正常.txt" },
+                "SFTP partial listing lost valid metadata or exposed an unsafe name");
+            await Reject(() => files.ListAsync(true, "/兼容性"), "SFTP partial listing used for strict operations");
+            var destination = Directory.CreateTempSubdirectory("PortBridge-mixed-");
+            try
+            {
+                var saved = await Wait(files, files.Enqueue(false, "/兼容性/正常.txt", destination.FullName));
+                Check(saved.Bytes == 2 && File.ReadAllText(Path.Combine(destination.FullName, "正常.txt")) == "ok",
+                    "Unrelated unsupported name blocked or changed an individual download");
+                await Wait(files, files.Enqueue(false, "/兼容性", destination.FullName), "failed");
+                Check(!Directory.Exists(Path.Combine(destination.FullName, "兼容性")), "Copied a partial directory");
+                await Wait(files, files.Enqueue(true, saved.Destination, "/兼容性"), "failed");
+            }
+            finally { destination.Delete(true); }
+            Console.WriteLine("PASS SFTP browser: isolated bad name, UID, permissions, single download and strict directory checks");
             await tunnel.ConnectAsync(restricted, fixture.Password, TrustRestricted, deadline.Token);
             var rule = new PortRule { TargetPort = fixture.HttpPort };
             using (var probe = new TcpListener(IPAddress.Loopback, 0))
@@ -287,6 +353,16 @@ internal static class FileTests
                 var remote = root + "/已上传";
                 await Reject(() => session.DeleteAsync(true, remote), "Non-empty remote folder removed");
                 Check((await session.ListAsync(true, remote)).Entries.Length == 3, "Remote children missing");
+                var display = await session.ListAsync(true, remote, forDisplay: true);
+                var row = display.Entries.Single(e => e.Name == "数据.bin");
+                Check(display.Parent == root && row.Size == content.Length && row.Error == null, "Display listing incomplete");
+                if (profile.Kind == "ssh")
+                    Check(row.Permissions?.Length == 9 && (row.Owner == null || int.TryParse(row.Owner, out _)), "SFTP metadata");
+                else Check(row.Permissions == null && row.Owner == null, "Unsupported FTP metadata was invented");
+                await session.CreateDirectoryAsync(true, root, ".hidden");
+                Check((await session.ListAsync(true, root, forDisplay: true)).Entries.Any(e => e.Name == ".hidden" && e.Hidden),
+                    "Missing remote hidden folder for " + profile.Kind);
+                await session.DeleteAsync(true, root + "/.hidden");
                 var saved = await Wait(session, session.Enqueue(false, remote, parent.FullName));
                 var output = Path.Combine(saved.Destination, "数据.bin");
                 Check(SHA256.HashData(File.ReadAllBytes(output)).SequenceEqual(SHA256.HashData(content)), "Round-trip hash mismatch");
